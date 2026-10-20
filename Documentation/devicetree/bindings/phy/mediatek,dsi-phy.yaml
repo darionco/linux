@@ -37,6 +37,7 @@ properties:
               - mediatek,mt8365-mipi-tx
           - const: mediatek,mt8183-mipi-tx
       - const: mediatek,mt2701-mipi-tx
+      - const: mediatek,mt6878-mipi-tx
       - const: mediatek,mt8173-mipi-tx
       - const: mediatek,mt8183-mipi-tx
 
@@ -55,6 +56,13 @@ properties:
 
   "#clock-cells":
     const: 0
+
+  mediatek,dsi-pll-reprogram:
+    $ref: /schemas/types.yaml#/definitions/flag
+    description:
+      On MT6878 only, program the DSI PLL for the rate the DSI controller
+      asks for instead of keeping the one set up by the boot loader.
+
 
   nvmem-cells:
     maxItems: 1
