@@ -1,0 +1,18 @@
+What:           /sys/bus/spi/devices/.../wake_gesture
+Date:           October 2026
+Contact:        Luma device maintainers
+Description:
+                Boolean controller low-power gesture mode. Root display-power
+                policy writes 1 only while the screen is blank, and 0 on unblank
+                or policy shutdown. Only a double tap generates KEY_WAKEUP;
+                normal touch resumes when display policy writes 0. A separate
+                wake-key input device avoids blanked touchscreen filtering.
+                Recognizing a gesture does not unlock the session. Transport/readback errors reject the write.
+                System sleep also uses gesture mode when power/wakeup is enabled.
+
+What:           /sys/bus/spi/devices/.../wake_gesture_count
+Date:           October 2026
+Contact:        Luma device maintainers
+Description:
+                Read-only count of recognized double-tap wake reports since
+                driver probe. Reading this does not query the controller.
