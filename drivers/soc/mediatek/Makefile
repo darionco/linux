@@ -10,3 +10,5 @@ obj-$(CONFIG_MTK_MMSYS) += mtk-mutex.o
 obj-$(CONFIG_MTK_SVS) += mtk-svs.o
 obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
 obj-$(CONFIG_TITAN2E_DSI_KICK) += titan2e-dsi-kick.o
+
+obj-$(CONFIG_MTK_MBOX) += mtk-mbox.o
