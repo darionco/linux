@@ -12,3 +12,4 @@ obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
 obj-$(CONFIG_TITAN2E_DSI_KICK) += titan2e-dsi-kick.o
 
 obj-$(CONFIG_MTK_MBOX) += mtk-mbox.o
+obj-$(CONFIG_MTK_TINYSYS_IPI) += mtk_tinysys_ipi.o
