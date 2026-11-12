@@ -159,4 +159,6 @@ config MTK_TINYSYS_IPI
 
 source "drivers/soc/mediatek/scp/Kconfig"
 
+source "drivers/soc/mediatek/sensorhub/Kconfig"
+
 endmenu

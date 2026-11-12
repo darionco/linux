@@ -17,3 +17,4 @@ obj-$(CONFIG_MTK_APU_PWR) += mtk-apu-pwr.o
 obj-$(CONFIG_MTK_MBOX) += mtk-mbox.o
 obj-$(CONFIG_MTK_TINYSYS_IPI) += mtk_tinysys_ipi.o
 obj-y += scp/
+obj-y += sensorhub/
