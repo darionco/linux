@@ -157,4 +157,6 @@ config MTK_TINYSYS_IPI
 	  the SCP. Ported from the MediaTek GPL device-modules tree
 	  (kernel_device_modules-6.1).
 
+source "drivers/soc/mediatek/scp/Kconfig"
+
 endmenu
