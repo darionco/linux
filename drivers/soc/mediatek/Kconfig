@@ -138,5 +138,14 @@ config MTK_APU_PWR
 	  With the module parameter autostart (off by default) the kernel
 	  runs w then r once by itself, autostart_delay seconds (default
 	  20) after the boot has completed.
+config MTK_MBOX
+	tristate "MediaTek tinysys mailbox"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF
+	help
+	  The MediaTek tinysys mailbox used by the downstream MT6878 kernel to talk
+	  to the SCP: per mailbox a block of SRAM slots and set/clear
+	  interrupt registers. Ported from the MediaTek GPL device-modules
+	  tree (kernel_device_modules-6.1).
 
 endmenu
