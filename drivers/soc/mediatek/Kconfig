@@ -148,4 +148,13 @@ config MTK_MBOX
 	  interrupt registers. Ported from the MediaTek GPL device-modules
 	  tree (kernel_device_modules-6.1).
 
+config MTK_TINYSYS_IPI
+	tristate "MediaTek tinysys IPI"
+	depends on RPMSG_MTK_MBOX
+	help
+	  The downstream MediaTek IPI layer on top of the tinysys mailbox (through
+	  rpmsg): numbered channels with send, receive and send-and-wait for
+	  the SCP. Ported from the MediaTek GPL device-modules tree
+	  (kernel_device_modules-6.1).
+
 endmenu
