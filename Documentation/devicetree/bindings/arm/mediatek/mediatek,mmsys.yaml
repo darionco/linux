@@ -27,6 +27,7 @@ properties:
               - mediatek,mt6779-mmsys
               - mediatek,mt6795-mmsys
               - mediatek,mt6797-mmsys
+              - mediatek,mt6878-mmsys
               - mediatek,mt8167-mmsys
               - mediatek,mt8173-mmsys
               - mediatek,mt8183-mmsys
@@ -61,6 +62,14 @@ properties:
 
   reg:
     maxItems: 1
+
+  mediatek,command-mode-te-sync:
+    $ref: /schemas/types.yaml#/definitions/flag
+    description:
+      Start command mode DSI frames on the panel tearing-effect interrupt
+      and count vblanks from them, instead of arming frames from commits
+      and counting vblanks with a timer. Only for display tops whose
+      panel path is known to work that way.
 
   power-domains:
     description:

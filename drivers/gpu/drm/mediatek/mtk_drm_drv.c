@@ -38,6 +38,13 @@
 #define DRIVER_MINOR 0
 
 /*
+ * Command mode: trigger frames and vblank on the panel TE. Set at bind
+ * from the mediatek,command-mode-te-sync property of the display top
+ * (mmsys) node, so that only hardware known to run this way uses it.
+ */
+bool mtk_drm_cmd_te_sync;
+
+/*
  * As drm_atomic_helper_commit_tail_rpm(), but wait for the page flips
  * instead of the next vblank: the CRTC completes a flip once the hardware
  * has taken the new configuration. A command mode CRTC counts vblanks with
@@ -689,6 +696,9 @@ static int mtk_drm_bind(struct device *dev)
 	private->mutex_dev = &pdev->dev;
 	private->mtk_drm_bound = true;
 	private->dev = dev;
+
+	mtk_drm_cmd_te_sync = of_property_read_bool(dev->of_node,
+						    "mediatek,command-mode-te-sync");
 
 	if (!mtk_drm_get_all_drm_priv(dev)) {
 		put_device(private->mutex_dev);
