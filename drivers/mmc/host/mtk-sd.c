@@ -2149,9 +2149,16 @@ static void msdc_ops_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 	switch (ios->power_mode) {
 	case MMC_POWER_UP:
 		if (!IS_ERR(mmc->supply.vmmc)) {
+			/* LUMA fix: the MT6369 VMCH setting that actually powers
+			 * the microSD card on this phone (and bootloader) is 2.8 V;
+			 * the OCR-derived request is rejected or wrong here. */
 			msdc_init_hw(host);
-			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
-					ios->vdd);
+			ret = regulator_set_voltage(mmc->supply.vmmc, 2800000, 2800000);
+			if (!ret)
+				ret = regulator_enable(mmc->supply.vmmc);
+			dev_info(host->dev,
+				 "LUMA vmmc: 2800000 uV ret=%d enabled=%d\n", ret,
+				 regulator_is_enabled(mmc->supply.vmmc));
 			if (ret) {
 				dev_err(host->dev, "Failed to set vmmc power!\n");
 				return;
