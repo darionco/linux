@@ -28,6 +28,14 @@ properties:
     maxItems: 1
     description: DSI virtual channel used by the panel
 
+  refresh-rates:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: |
+      Refresh rates in Hz the panel can switch between (subset of 60, 90
+      and 120). Each listed rate becomes a mode the compositor can pick;
+      the panel is programmed to the rate of the chosen mode. The rate
+      the boot loader left is preferred in the list.
+
   reset-gpios:
     maxItems: 1
     description: |

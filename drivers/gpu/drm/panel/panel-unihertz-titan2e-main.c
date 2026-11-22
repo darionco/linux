@@ -15,11 +15,14 @@
 #include <linux/gpio/consumer.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/property.h>
+#include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
 
 #include <drm/display/drm_dsc.h>
 #include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
@@ -37,7 +40,7 @@ enum titan2e_refresh {
 
 static unsigned int refresh = 120;
 module_param(refresh, uint, 0444);
-MODULE_PARM_DESC(refresh, "Panel refresh rate: 60, 90 or 120 Hz (default 120)");
+MODULE_PARM_DESC(refresh, "Panel refresh rate at boot: 60, 90 or 120 Hz (default 120)");
 
 enum titan2e_state {
 	TITAN2E_OFF,
@@ -49,9 +52,14 @@ enum titan2e_state {
 struct titan2e_panel {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
+	struct drm_connector *connector;
 	struct gpio_desc *reset_gpio;
 	struct drm_dsc_config dsc;
 	enum titan2e_state state;
+	u32 rates[3];
+	unsigned int num_rates;
+	/* deferred panel sleep: a modeset is a reconfigure, not a screen off */
+	struct delayed_work off_work;
 };
 
 static inline struct titan2e_panel *to_titan2e(struct drm_panel *panel)
@@ -59,9 +67,9 @@ static inline struct titan2e_panel *to_titan2e(struct drm_panel *panel)
 	return container_of(panel, struct titan2e_panel, panel);
 }
 
-static u8 titan2e_refresh_code(void)
+static u8 titan2e_refresh_code(unsigned int rate)
 {
-	switch (refresh) {
+	switch (rate) {
 	case 120:
 		return TITAN2E_REFRESH_120;
 	case 90:
@@ -71,9 +79,26 @@ static u8 titan2e_refresh_code(void)
 	}
 }
 
-static void titan2e_set_refresh(struct mipi_dsi_multi_context *dsi_ctx)
+static unsigned int titan2e_rate_of_mode(struct drm_panel *panel)
 {
-	u8 mode[2] = { 0x6c, titan2e_refresh_code() };
+	struct titan2e_panel *ctx = to_titan2e(panel);
+	struct drm_connector *connector = ctx->connector;
+
+	/* the mode the atomic commit just picked, when there is one */
+	if (connector && connector->state && connector->state->crtc) {
+		struct drm_crtc_state *crtc_state = connector->state->crtc->state;
+		unsigned int vrefresh = drm_mode_vrefresh(&crtc_state->adjusted_mode);
+
+		if (vrefresh)
+			return vrefresh;
+	}
+
+	return refresh;
+}
+
+static void titan2e_set_refresh(struct mipi_dsi_multi_context *dsi_ctx, unsigned int rate)
+{
+	u8 mode[2] = { 0x6c, titan2e_refresh_code(rate) };
 
 	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, mode, sizeof(mode));
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6d, 0x00);
@@ -133,7 +158,7 @@ static int titan2e_init(struct titan2e_panel *ctx)
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 120);
-	titan2e_set_refresh(&dsi_ctx);
+	titan2e_set_refresh(&dsi_ctx, 120);
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 50);
 
@@ -159,23 +184,49 @@ static int titan2e_exit_sleep(struct titan2e_panel *ctx)
 	return dsi_ctx.accum_err;
 }
 
+static void titan2e_panel_sleep(struct work_struct *work)
+{
+	struct titan2e_panel *ctx =
+		container_of(to_delayed_work(work), struct titan2e_panel, off_work);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	if (ctx->state != TITAN2E_ON)
+		return;
+
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 50);
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 20);
+	if (dsi_ctx.accum_err)
+		dev_err(&ctx->dsi->dev, "failed to put the panel to sleep: %d\n",
+			dsi_ctx.accum_err);
+	ctx->state = TITAN2E_SLEEP;
+}
+
 static int titan2e_prepare(struct drm_panel *panel)
 {
 	struct titan2e_panel *ctx = to_titan2e(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	int ret;
 
+	/* quick re-enable (mode change): the panel never went to sleep */
+	if (cancel_delayed_work_sync(&ctx->off_work) && ctx->state == TITAN2E_ON) {
+		titan2e_set_refresh(&dsi_ctx, titan2e_rate_of_mode(panel));
+		return dsi_ctx.accum_err;
+	}
+
 	switch (ctx->state) {
 	case TITAN2E_ON:
 		return 0;
 	case TITAN2E_BOOT_ON:
 		dev_info(&ctx->dsi->dev, "taking over the panel from the boot loader\n");
-		titan2e_set_refresh(&dsi_ctx);
+		titan2e_set_refresh(&dsi_ctx, titan2e_rate_of_mode(panel));
 		ctx->state = TITAN2E_ON;
 		return 0;
 	case TITAN2E_SLEEP:
 		ret = titan2e_exit_sleep(ctx);
 		if (!ret) {
+			titan2e_set_refresh(&dsi_ctx, titan2e_rate_of_mode(panel));
 			ctx->state = TITAN2E_ON;
 			return 0;
 		}
@@ -191,6 +242,8 @@ static int titan2e_prepare(struct drm_panel *panel)
 		dev_err(&ctx->dsi->dev, "failed to initialize the panel: %d\n", ret);
 		return ret;
 	}
+	if (titan2e_rate_of_mode(panel) != 120)
+		titan2e_set_refresh(&dsi_ctx, titan2e_rate_of_mode(panel));
 	ret = backlight_update_status(ctx->panel.backlight);
 	ctx->state = TITAN2E_ON;
 	return 0;
@@ -199,19 +252,19 @@ static int titan2e_prepare(struct drm_panel *panel)
 static int titan2e_unprepare(struct drm_panel *panel)
 {
 	struct titan2e_panel *ctx = to_titan2e(panel);
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
 	if (ctx->state != TITAN2E_ON)
 		return 0;
 
-	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 50);
-	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 20);
-	if (dsi_ctx.accum_err)
-		dev_err(&ctx->dsi->dev, "failed to put the panel to sleep: %d\n",
-			dsi_ctx.accum_err);
-	ctx->state = TITAN2E_SLEEP;
+	/*
+	 * The VTDR6130A keeps its frame memory: in command mode a mode
+	 * change is a reconfigure of the host side, not a screen off.
+	 * Sleeping at once raced the rate change and once left the display
+	 * grey (seen on the Luma dsi-kick stack, which defers the same
+	 * way); sleep after a grace period and let prepare() cancel it.
+	 * A real screen off waits 300 ms at most.
+	 */
+	schedule_delayed_work(&ctx->off_work, msecs_to_jiffies(300));
 	return 0;
 }
 
@@ -239,15 +292,50 @@ static const struct drm_display_mode titan2e_mode_60 = TITAN2E_MODE(106315);
 static const struct drm_display_mode titan2e_mode_90 = TITAN2E_MODE(159472);
 static const struct drm_display_mode titan2e_mode_120 = TITAN2E_MODE(212630);
 
+static const struct drm_display_mode *titan2e_mode_for(unsigned int rate)
+{
+	switch (rate) {
+	case 120:
+		return &titan2e_mode_120;
+	case 90:
+		return &titan2e_mode_90;
+	default:
+		return &titan2e_mode_60;
+	}
+}
+
+/*
+ * With the refresh-rates property the panel lists every rate it can
+ * switch to (DCS 0x6c): the compositor picks a mode and prepare() sets
+ * the panel to it. Without it, one mode at the boot rate, as before.
+ */
 static int titan2e_get_modes(struct drm_panel *panel, struct drm_connector *connector)
 {
-	const struct drm_display_mode *mode = &titan2e_mode_60;
+	struct titan2e_panel *ctx = to_titan2e(panel);
+	int i, added = 0;
 
-	if (refresh == 120)
-		mode = &titan2e_mode_120;
-	else if (refresh == 90)
-		mode = &titan2e_mode_90;
-	return drm_connector_helper_get_modes_fixed(connector, mode);
+	ctx->connector = connector;
+
+	for (i = 0; i < max_t(unsigned int, ctx->num_rates, 1); i++) {
+		unsigned int rate = ctx->num_rates ? ctx->rates[i] : refresh;
+		struct drm_display_mode *mode;
+
+		if (rate != 60 && rate != 90 && rate != 120)
+			continue;
+
+		mode = drm_mode_duplicate(connector->dev, titan2e_mode_for(rate));
+		if (!mode)
+			return added ? added : -ENOMEM;
+
+		drm_mode_set_name(mode);
+		mode->type = DRM_MODE_TYPE_DRIVER;
+		if (rate == refresh)
+			mode->type |= DRM_MODE_TYPE_PREFERRED;
+		drm_mode_probed_add(connector, mode);
+		added++;
+	}
+
+	return added;
 }
 
 static const struct drm_panel_funcs titan2e_panel_funcs = {
@@ -284,7 +372,7 @@ static int titan2e_probe(struct mipi_dsi_device *dsi)
 	};
 	struct device *dev = &dsi->dev;
 	struct titan2e_panel *ctx;
-	int ret;
+	int n, ret;
 
 	ctx = devm_drm_panel_alloc(dev, struct titan2e_panel, panel, &titan2e_panel_funcs,
 				   DRM_MODE_CONNECTOR_DSI);
@@ -303,6 +391,15 @@ static int titan2e_probe(struct mipi_dsi_device *dsi)
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
+	INIT_DELAYED_WORK(&ctx->off_work, titan2e_panel_sleep);
+
+	n = device_property_count_u32(dev, "refresh-rates");
+	if (n > 0) {
+		ctx->num_rates = min_t(int, n, ARRAY_SIZE(ctx->rates));
+		if (device_property_read_u32_array(dev, "refresh-rates", ctx->rates,
+						   ctx->num_rates))
+			ctx->num_rates = 0;
+	}
 
 	ctx->dsc.dsc_version_major = 1;
 	ctx->dsc.dsc_version_minor = 1;
@@ -350,6 +447,7 @@ static void titan2e_remove(struct mipi_dsi_device *dsi)
 	struct titan2e_panel *ctx = mipi_dsi_get_drvdata(dsi);
 	int ret;
 
+	cancel_delayed_work_sync(&ctx->off_work);
 	ret = mipi_dsi_detach(dsi);
 	if (ret < 0)
 		dev_err(&dsi->dev, "failed to detach from DSI host: %d\n", ret);

@@ -90,6 +90,8 @@
 			compatible = "unihertz,titan2e-main-panel";
 			reg = <0>;
 			reset-gpios = <&pio 90 GPIO_ACTIVE_LOW>;
+			/* rates the panel switches with DCS 0x6c; 120 boots */
+			refresh-rates = <60 90 120>;
 
 			port {
 				panel_in: endpoint {
