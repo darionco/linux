@@ -4,11 +4,15 @@
  * out-of-tree MediaTek conninfra / gen4m / BT drivers.
  *
  * LK loads the connsys_bt/gnss/wifi images (MT6637 A-die variants) into its
- * consys EMI carve-out on every boot and programs the EMI MPU; its log shows
- * overall_pa=0x87e00000, gps 0x88a00000, wfdma 0x88b00000, scp-shm 0x89f00000.
+ * consys EMI carve-out on every boot and programs the EMI MPU. The carve-out
+ * base is bootloader-build dependent and MUST agree with the reserved-memory
+ * nodes in mt6878-unihertz-titan2-elite-resmem.dtsi and with emi-addr below:
+ *   LK 13be6e3_202610280133 (current, stock V02.00.05/06): overall_pa=0x89e00000,
+ *     gps 0x8aa00000, wfdma 0x8ab00000, scp-shm 0x8bf00000
+ *   LK e7c4173_202608071125 (older, formerly on lk_a): same group at 0x87e00000
  */
 
-&{/reserved-memory/titan-shared-dma-pool-wifi-reserve-memory-dma@88b00000} {
+&{/reserved-memory/titan-shared-dma-pool-wifi-reserve-memory-dma@8ab00000} {
 	compatible = "shared-dma-pool";
 };
 
@@ -80,7 +84,7 @@
 		      <0 0x18060000 0 0xbf8>, <0 0x18070000 0 0x8004>,
 		      <0 0x1c001000 0 0xfd0>, <0 0x1c00a000 0 0x51c>,
 		      <0 0x1803c000 0 0x34>, <0 0x1803e000 0 0x34>;
-		emi-addr = /bits/ 64 <0x87e00000>;
+		emi-addr = /bits/ 64 <0x89e00000>;
 		emi-size = <0xc00000>;
 		ro-bt-emi-size = <0x2e0000>;
 		ro-gps-emi-size = <0xa0000>;
@@ -108,7 +112,7 @@
 		reg = <0 0x18400000 0 0>, <0 0x18000000 0 0x700000>;
 		interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>,
 			     <GIC_SPI 692 IRQ_TYPE_LEVEL_HIGH 0>;
-		memory-region = <&{/reserved-memory/titan-shared-dma-pool-wifi-reserve-memory-dma@88b00000}>;
+		memory-region = <&{/reserved-memory/titan-shared-dma-pool-wifi-reserve-memory-dma@8ab00000}>;
 		emi-size = <0x1400000>;
 		emi-alignment = <0x1000000>;
 		emi-max-addr = <0xc0000000>;

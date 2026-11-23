@@ -103,16 +103,35 @@
 		reg = <0x0 0x80000000 0x0 0x100000>;
 		no-map;
 	};
-	titan-consys-emi-reserved@87e00000 {
-		reg = <0x0 0x87e00000 0x0 0x2120000>;
+	/*
+	 * CONNSYS EMI group. The base MUST match the bootloader that will hand
+	 * the kernel over: LK reserves/loads the connsys images and programs the
+	 * EMI MPU at a fixed-relative address below the AP/MD shared memory, and
+	 * the conninfra driver takes emi-addr straight from this node.
+	 *
+	 * LK build 13be6e3_202610280133 (stock V02.00.05/06, on lk_a and lk_b
+	 * since the 2026-11-21 boot-chain restore) places:
+	 *   overall_pa=0x89e00000, gps 0x8aa00000, wfdma 0x8ab00000,
+	 *   scp-shm 0x8bf00000   (LK log: EMI address: [connsys, md, gps] =
+	 *   [0x89e00000, 0x8c000000, 0x8aa00000]).
+	 * The older LK build e7c4173_202608071125 (that used to be on lk_a) placed
+	 * the same group 0x2000000 lower (overall_pa=0x87e00000, ...), i.e. the
+	 * layout these nodes used to carry. With the mismatch the CONNSYS MCU
+	 * firmware is loaded at one base while the driver programs the other, and
+	 * Wi-Fi/Bluetooth fail in MCU bring-up (BGFSYS power on failed / EIO on
+	 * /dev/wmtWifi). Re-check with "grep platform_load_connsys" in the expdb
+	 * bootloader log if the bootloader is ever updated again.
+	 */
+	titan-consys-emi-reserved@89e00000 {
+		reg = <0x0 0x89e00000 0x0 0x2120000>;
 		no-map;
 	};
-	titan-shared-dma-pool-wifi-reserve-memory-dma@88b00000 {
-		reg = <0x0 0x88b00000 0x0 0x1400000>;
+	titan-shared-dma-pool-wifi-reserve-memory-dma@8ab00000 {
+		reg = <0x0 0x8ab00000 0x0 0x1400000>;
 		no-map;
 	};
-	titan-consys-scp-emi-reserved@89f00000 {
-		reg = <0x0 0x89f00000 0x0 0x20000>;
+	titan-consys-scp-emi-reserved@8bf00000 {
+		reg = <0x0 0x8bf00000 0x0 0x20000>;
 		no-map;
 	};
 	titan-ap-md-c-smem@8a000000 {
