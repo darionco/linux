@@ -54,12 +54,12 @@
 		reg = <0x0 0x7e000000 0x0 0x800000>;
 		no-map;
 	};
-	titan-me-gpumputab-pma@7e800000 {
-		reg = <0x0 0x7e800000 0x0 0x600000>;
+	titan-me-gpumputab-pma@7ea40000 {
+		reg = <0x0 0x7ea40000 0x0 0x600000>;
 		no-map;
 	};
-	titan-me-gpu-reserved@7ee00000 {
-		reg = <0x0 0x7ee00000 0x0 0x200000>;
+	titan-me-gpu-reserved@7f040000 {
+		reg = <0x0 0x7f040000 0x0 0x1c0000>;
 		no-map;
 	};
 	titan-tee-secmem@7f000000 {
@@ -82,13 +82,20 @@
 		reg = <0x0 0x7fe00000 0x0 0x100000>;
 		no-map;
 	};
-	/* GPUEB gpufreq shared memory (handed to the EB with CMD_INIT_SHARED_MEM). */
-	gpueb_shared_memory: memory@7fe70000 {
-		reg = <0x0 0x7fe70000 0x0 0x4000>;
+	/*
+	 * GPUEB gpufreq shared memory (handed to the EB with CMD_INIT_SHARED_MEM).
+	 * MUST be the base the bootloader gives GPUEB: stock V02.00.05/06 LK
+	 * reserves me_GPUEB_SHARED at 0x7e8f0000 (0x150000), unlike the old
+	 * alpha-era 0x7fe70000. A stale base makes mtk-mfg fail its GPUEB magic
+	 * check (-EIO) and panthor never binds. See the mblock comment in
+	 * mt6878.dtsi and docs/gpu-bringup-plan.md.
+	 */
+	gpueb_shared_memory: memory@7e8f0000 {
+		reg = <0x0 0x7e8f0000 0x0 0x4000>;
 		no-map;
 	};
-	titan-me-gpueb-shared@7fe74000 {
-		reg = <0x0 0x7fe74000 0x0 0x7c000>;
+	titan-me-gpueb-shared@7e8f4000 {
+		reg = <0x0 0x7e8f4000 0x0 0x7c000>;
 		no-map;
 	};
 	titan-me-gpueb-fw@7fef0000 {

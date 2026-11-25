@@ -850,8 +850,17 @@
 			compatible = "mediatek,sspm_ap-shared";
 		};
 
+		/*
+		 * GPU/GPUEB carve-outs match the stock V02.00.05/06 bootloader
+		 * (13be6e3_202610280133) layout: me_GPUEB_SHARED at 0x7e8f0000
+		 * (0x150000), me_GPUmputab_PMA at 0x7ea40000, me_gpu_reserved at
+		 * 0x7f040000. The previous (alpha-era) addresses put the kernel's
+		 * GPUEB shared window inside the bootloader's SSPM carve-out, so
+		 * mtk-mfg's CMD_INIT_SHARED_MEM never landed the GPUEB_MEM_MAGIC
+		 * and panthor could not bind. Re-check after any LK update.
+		 */
 		mblock-46-me_GPUEB_SHARED {
-			reg = <0x00 0x7fe70000 0x00 0x180000>;
+			reg = <0x00 0x7e8f0000 0x00 0x150000>;
 			no-map;
 			compatible = "mediatek,me_GPUEB_SHARED";
 		};
@@ -888,7 +897,7 @@
 		};
 
 		mblock-40-me_GPUmputab_PMA {
-			reg = <0x00 0x7e800000 0x00 0x600000>;
+			reg = <0x00 0x7ea40000 0x00 0x600000>;
 			no-map;
 			compatible = "mediatek,me_GPUmputab_PMA";
 		};
@@ -1043,7 +1052,7 @@
 		};
 
 		mblock-14-me_gpu_reserved {
-			reg = <0x00 0x7ee00000 0x00 0x200000>;
+			reg = <0x00 0x7f040000 0x00 0x1c0000>;
 			no-map;
 			compatible = "mediatek,me_gpu_reserved";
 		};
