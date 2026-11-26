@@ -9,9 +9,14 @@
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/io.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
+#include <linux/pm_runtime.h>
 #include <linux/reset-controller.h>
 #include <linux/sizes.h>
 #include <linux/soc/mediatek/mtk-mmsys.h>
@@ -101,6 +106,9 @@ MODULE_PARM_DESC(gce_init, "GCE-D setup before the DISP_VA handshake: 1 apsrc, 2
 #define GCE_BUS_ULTRA_EN		BIT(0)
 #define GCE_GCTL_VALUE			0x48
 #define GCE_GCTL_APSRC			0x20002
+/* the GCE "VA mode" bit the DEVAPC call sets */
+#define GCE_VA_MODE_CTL			0x54
+#define GCE_VA_MODE			BIT(17)
 #define GCE_TPR_MASK			0xd0
 #define GCE_TPR_EN			BIT(31)
 #define GCE_THR_ACTIVE_SLOT_CYCLES	0x3200
@@ -115,13 +123,125 @@ MODULE_PARM_DESC(gce_init, "GCE-D setup before the DISP_VA handshake: 1 apsrc, 2
 #define GCE_THR_WAIT_TOKEN		0x30
 #define GCE_MAP_SIZE			SZ_16K
 
+/*
+ * MT6878: the display power-up chain that the hardware expects before the
+ * boot loader path is written back after a power cycle of the DISP domain.
+ * The secure firmware's DISP_VA
+ * program is what opens the mmsys config (0x0fc, the crossbars
+ * 0xc08..0xe48) to non-secure writes again: it writes mmsys 0xa00..0xa08
+ * (and SMI_LARB_SEC_CON bit 0 of six display larb ports). Its GCE-D secure
+ * thread fetches the program by IOVA through the secure bank of the
+ * display IOMMU, which the firmware sets up only on the kernel's request
+ * (mtk_iommu, "mediatek,secure-bank"); without it the program never ran
+ * (start token 692 never taken). With the IOMMU named by the mmsys node
+ * ("mediatek,disp-va-iommu"), in this order, after the boot loader's clock
+ * gates (SMI_COMMON among them) are open again:
+ *  1. MM_INFRA is on (DISP is below it): CMDQ_MMUEN_SET_DEVAPC_DISABLE
+ *     (x1 = 7, GCE VA mode) and GCE_GCTL_VALUE = 0x20002, as the downstream
+ *     kernel does after every MM_INFRA power on;
+ *  2. a runtime PM reference on the display IOMMU: its runtime resume has
+ *     the firmware restore the secure bank (SiP 0x403) after a power cycle
+ *     of MM_INFRA;
+ *  3. DIS0 on: DIS0_PWR_CON bits 31:30 checked (the firmware skips the
+ *     program without them);
+ *  4. the DISP_VA handshake (mtk_mmsys_disp_va()): CMDQ_ENABLE_DISP_VA
+ *     (x1 = 1), token 692 set, token 693 awaited;
+ *  5. the IOMMU reference dropped; then the CPU writes the path back.
+ * The display larb ports are not put behind the IOMMU (NONSEC_CON stays as
+ * the boot loader left it, MMU off; OVL reads physical addresses).
+ * Open question: whether SEC_CON bit 0, which the program sets for larb0
+ * port 2 (OVL0_2L RDMA), turns translation on in spite of that: M4U
+ * translation faults of larb0 after the chain would mean it does.
+ * Without the DT property nothing changes. Default 1.
+ */
+static bool disp_va_chain = true;
+module_param(disp_va_chain, bool, 0644);
+MODULE_PARM_DESC(disp_va_chain,
+		 "MT6878, mmsys nodes with mediatek,disp-va-iommu only: run the DISP_VA power-up chain (DEVAPC call, GCE apsrc, display IOMMU secure bank restore, DISP_VA handshake) before the display path is written back after a DISP power cycle (default 1)");
+
+/*
+ * Diagnostics of the chain: SMI_LARB_SEC_CON and NONSEC_CON of ports 0..6
+ * of larb0/larb1 and mmsys 0x0fc, 0xa00..0xa08 and 0xc08, logged at probe
+ * and before and after the handshake (with the SMI clock open). SEC_CON
+ * may be secure only (reads 0, or a DEVAPC violation): off by default.
+ */
+static bool disp_va_dump;
+module_param(disp_va_dump, bool, 0644);
+MODULE_PARM_DESC(disp_va_dump,
+		 "Log the larb SEC_CON/NONSEC_CON and mmsys 0x0fc/0xa00..0xa08/0xc08 words around the DISP_VA chain and at probe (default 0)");
+
+/*
+ * MT6878, display behind the M4U (OVL0_2L with iommus, mmsys with
+ * mediatek,disp-va-iommu): the DISP_VA program turns translation on for the
+ * display larb ports (SMI_LARB_SEC_CON bit 0) besides opening the mmsys
+ * config, so it has to run before the first frame that reads an IOVA, at
+ * the first display enable after the boot loader and again after every
+ * power-on of DISP. The DRM driver asks
+ * for it with mtk_mmsys_disp_va_enable() before it writes the path; see
+ * mtk_mmsys_disp_va_run() for the order. With the IOMMU node's
+ * "mediatek,secure-bank", the secure bank is set up anew (SiP 0x514
+ * a1 0x400) right before every run instead of relying on the restore of
+ * the IOMMU's runtime resume. 0: no 0x400 from here. Default 1.
+ */
+static bool disp_va_bank_init = true;
+module_param(disp_va_bank_init, bool, 0644);
+MODULE_PARM_DESC(disp_va_bank_init,
+		 "MT6878, display behind the M4U: ask the firmware for the display IOMMU secure bank init (SiP 0x514 a1 0x400) right before every DISP_VA program run (default 1)");
+
+/*
+ * After the end token of a run, GCE-D is released as when nothing uses it
+ * a short settle for the program's
+ * last instructions, then its clock gates closed, so that the next run
+ * starts on a GCE-D that went through a power-down whenever MM_INFRA did.
+ * disp_va_gce_gctl >= 0 also writes that value to GCE_GCTL_VALUE before
+ * the gates close (-1, the default: left as the run set it, 0x20002).
+ * Off by default since the phone hung in the next DIS0 power-off with it
+ * GCE-D gated with DIS0 on can leave a GCE access into DIS0
+ * that the bus protection of that power-off waits for. 1 only to test.
+ */
+static bool disp_va_gce_release;
+module_param(disp_va_gce_release, bool, 0644);
+MODULE_PARM_DESC(disp_va_gce_release,
+		 "MT6878, display behind the M4U: gate the GCE-D clocks again after each DISP_VA program run (default 0; 1 hung the next DIS0 power-off)");
+
+static int disp_va_gce_gctl = -1;
+module_param(disp_va_gce_gctl, int, 0644);
+MODULE_PARM_DESC(disp_va_gce_gctl,
+		 "MT6878, display behind the M4U: GCE_GCTL_VALUE written when GCE-D is released after a run (default -1: not written)");
+
+/* the program's instructions after its end token, before GCE-D is gated */
+#define MTK_MMSYS_VA_SETTLE_US		100
+
+/*
+ * A run tries the handshake up to this many times, 1 ms apart, each time
+ * with the secure bank init first and up to 20 ms for the end token: the
+ * program is idempotent, and a secure thread still waiting for the start
+ * token of an earlier try only runs it once more
+ */
+#define MTK_MMSYS_VA_ATTEMPTS		3
+#define MTK_MMSYS_VA_GAP_US		1000
+#define MTK_MMSYS_VA_TIMEOUT_US		20000
+
+/* the display IOMMU secure bank init: type 0 (MM), id 0 (DISP), bank 4, cmd 0 */
+#define MTK_MMSYS_IOMMU_SEC_BANK4_INIT	0x400
+
+#define SMI_LARB_NONSEC_CON(port)	(0x380 + 4 * (port))
+#define SMI_LARB_SEC_CON(port)		(0xf80 + 4 * (port))
+#define MTK_MMSYS_VA_DUMP_PORTS		7
+#define SPM_PWR_CON_ACKS		GENMASK(31, 30)
+#define MMSYS_SEC_STA			0x0fc
+#define MMSYS_SEC_EN0			0xa00
+#define MMSYS_OVL_CON			0xc08
+
 #define GCE_INIT_APSRC			BIT(0)
 #define GCE_INIT_CORE			BIT(1)
 #define GCE_INIT_TOKENS			BIT(2)
 #define GCE_INIT_DUMP			BIT(3)
 #define MMINFRA_CG_CON0			0x100
+#define MMINFRA_CG_SET0			0x104
 #define MMINFRA_CG_CLR0			0x108
 #define MMINFRA_CG_CON1			0x110
+#define MMINFRA_CG_SET1			0x114
 #define MMINFRA_CG_CLR1			0x118
 #define MMINFRA_CG0_GCE			(BIT(0) | BIT(1))
 #define MMINFRA_CG1_GCE26M		BIT(17)
@@ -132,12 +252,18 @@ MODULE_PARM_DESC(gce_init, "GCE-D setup before the DISP_VA handshake: 1 apsrc, 2
  * of the mmsys config (0x0fc, the crossbars 0xc08..0xe48) no longer take
  * non-secure writes. 1: keep the DISP domain powered through system sleep
  * (the mmsys device stays on the awake path, the domain is an active
- * wakeup one), so the path survives; 0: let it go down.
- * TODO: what opens these registers again after a DISP power cycle?
+ * wakeup one), so the path survives; 0: let it go down, and MM_INFRA
+ * with it once its other users (display IOMMU, GCE) are idle. What opens
+ * the registers again is the firmware's DISP_VA program: with the DISP_VA
+ * chain of the board (disp_va_chain), 0 is what the hardware expects;
+ * without the chain the display freezes after the sleep.
+ * Default 0: on the Titan 2 the full deep sleep (26M and vcore off) with a
+ * complete resume, display back on, needs the domain allowed to go off.
+ * mtk_mmsys.keep_disp_on=1 opts back.
  */
-static bool keep_disp_on = true;
+static bool keep_disp_on;
 module_param(keep_disp_on, bool, 0644);
-MODULE_PARM_DESC(keep_disp_on, "Keep the display power domain on through system sleep (default 1: after a DISP power cycle the mmsys crossbars and 0x0fc are no longer writable from the normal world, so the display would freeze)");
+MODULE_PARM_DESC(keep_disp_on, "Keep the display power domain on through system sleep (default 0: the domain may go off, as in the deep sleep tests; 1: kept on, as after a DISP power cycle the mmsys crossbars and 0x0fc may no longer be writable from the normal world, see disp_va_chain)");
 
 /*
  * With keep_disp_on the GCE-D stays powered through the sleep, and its
@@ -354,6 +480,29 @@ struct mtk_mmsys {
 	spinlock_t lock; /* protects mmsys_sw_rst_b reg */
 	struct reset_controller_dev rcdev;
 	struct cmdq_client_reg cmdq_base;
+	/* disp_va_chain: the display IOMMU node, SPM DIS0_PWR_CON, the larbs */
+	struct device_node *va_iommu_np;
+	void __iomem *spm_disp_pwr_con;
+	void __iomem *va_larb[2];
+	unsigned int va_chains;
+	/*
+	 * mtk_mmsys_disp_va_enable(): the IOMMU node has a secure bank, the
+	 * program ran since DISP was last powered off, DISP power-offs seen
+	 */
+	bool va_bank;
+	bool va_ran;
+	/* mmsys 0x0fc as the boot loader left it, written back after a run */
+	u32 sec_sta_boot;
+	unsigned int va_dis0_offs;
+	struct notifier_block va_genpd_nb;
+	/*
+	 * MM_INFRA power-offs (GCE-D with it), counted through the display
+	 * IOMMU's power domain; the counts at the previous run
+	 */
+	struct notifier_block va_mminfra_nb;
+	struct device *va_mminfra_dev;
+	unsigned int va_mminfra_offs;
+	unsigned int va_last_dis0_offs, va_last_mminfra_offs;
 };
 
 static void mtk_mmsys_update_bits(struct mtk_mmsys *mmsys, u32 offset, u32 mask, u32 val,
@@ -516,26 +665,41 @@ static void mtk_mmsys_gce_init(struct device *dev, struct mtk_mmsys *mmsys,
 	}
 }
 
-/* The DISP_VA handshake, see disp_va; returns whether DISP_VA_END came */
-static bool mtk_mmsys_disp_va(struct device *dev, struct mtk_mmsys *mmsys)
+/* The GCE-D clock gates of MM_INFRA opened; the values before in @cg0, @cg1 */
+static void mtk_mmsys_gce_clks_on(struct mtk_mmsys *mmsys, u32 *cg0, u32 *cg1)
+{
+	*cg0 = readl(mmsys->mminfra_cfg + MMINFRA_CG_CON0);
+	*cg1 = readl(mmsys->mminfra_cfg + MMINFRA_CG_CON1);
+	if (*cg0 & MMINFRA_CG0_GCE)
+		writel(*cg0 & MMINFRA_CG0_GCE, mmsys->mminfra_cfg + MMINFRA_CG_CLR0);
+	if (*cg1 & MMINFRA_CG1_GCE26M)
+		writel(MMINFRA_CG1_GCE26M, mmsys->mminfra_cfg + MMINFRA_CG_CLR1);
+}
+
+/*
+ * The DISP_VA handshake, see disp_va and disp_va_chain, with the gce_init
+ * @steps before it; DISP_VA_END is polled for @timeout_us (0: 200 polls);
+ * returns whether DISP_VA_END came, and in @taken (if not NULL) whether
+ * DISP_VA_START was taken
+ */
+static bool mtk_mmsys_disp_va(struct device *dev, struct mtk_mmsys *mmsys,
+			      unsigned int steps, unsigned int timeout_us,
+			      bool *taken)
 {
 	const struct mtk_mmsys_boot_path *path = mmsys->data->boot_path;
 	struct arm_smccc_res res, pre_on = { 0 }, pre_off = { 0 };
 	bool prebuilt = READ_ONCE(disp_va_prebuilt);
-	unsigned int steps = READ_ONCE(gce_init);
 	u32 cg0, cg1, end = 0, end0, start = 0;
+	ktime_t until;
 	int i;
 
+	if (taken)
+		*taken = false;
 	if (!mmsys->gce || !mmsys->mminfra_cfg)
 		return false;
 
 	/* the GCE clocks, as the MediaTek driver powers the GCE for the call */
-	cg0 = readl(mmsys->mminfra_cfg + MMINFRA_CG_CON0);
-	cg1 = readl(mmsys->mminfra_cfg + MMINFRA_CG_CON1);
-	if (cg0 & MMINFRA_CG0_GCE)
-		writel(cg0 & MMINFRA_CG0_GCE, mmsys->mminfra_cfg + MMINFRA_CG_CLR0);
-	if (cg1 & MMINFRA_CG1_GCE26M)
-		writel(MMINFRA_CG1_GCE26M, mmsys->mminfra_cfg + MMINFRA_CG_CLR1);
+	mtk_mmsys_gce_clks_on(mmsys, &cg0, &cg1);
 
 	if (steps & GCE_INIT_DUMP)
 		mtk_mmsys_gce_dump(dev, mmsys, "before the setup");
@@ -553,9 +717,10 @@ static bool mtk_mmsys_disp_va(struct device *dev, struct mtk_mmsys *mmsys)
 		      0, 0, 0, 0, 0, 0, &res);
 	writel(GCE_SYNC_TOKEN_SET | path->disp_va_start,
 	       mmsys->gce + GCE_SYNC_TOKEN_UPD);
-	for (i = 0; i < 200; i++) {
+	until = ktime_add_us(ktime_get(), timeout_us);
+	for (i = 0; timeout_us || i < 200; i++) {
 		end = mtk_mmsys_gce_token(mmsys, path->disp_va_end);
-		if (end)
+		if (end || (timeout_us && ktime_after(ktime_get(), until)))
 			break;
 		usleep_range(100, 200);
 	}
@@ -576,7 +741,420 @@ static bool mtk_mmsys_disp_va(struct device *dev, struct mtk_mmsys *mmsys)
 	writel(path->disp_va_end, mmsys->gce + GCE_SYNC_TOKEN_UPD);
 	writel(path->disp_va_start, mmsys->gce + GCE_SYNC_TOKEN_UPD);
 
+	if (taken)
+		*taken = !start;
 	return end;
+}
+
+/* see disp_va_dump */
+static void mtk_mmsys_va_dump(struct device *dev, struct mtk_mmsys *mmsys,
+			      const char *when)
+{
+	const struct mtk_mmsys_boot_path *path = mmsys->data->boot_path;
+	char buf[MTK_MMSYS_VA_DUMP_PORTS * 18 + 1];
+	unsigned int i, p, n;
+
+	if (!READ_ONCE(disp_va_dump))
+		return;
+
+	dev_info(dev, "disp va %s: mmsys 0x0fc %08x, 0xa00..0xa08 %08x %08x %08x, 0xc08 %08x\n",
+		 when, readl(mmsys->regs + MMSYS_SEC_STA),
+		 readl(mmsys->regs + MMSYS_SEC_EN0),
+		 readl(mmsys->regs + MMSYS_SEC_EN0 + 4),
+		 readl(mmsys->regs + MMSYS_SEC_EN0 + 8),
+		 readl(mmsys->regs + MMSYS_OVL_CON));
+
+	/* the larbs only with their clock running */
+	if (readl(mmsys->regs + path->cg_sta[0]) & BIT(path->larb_cg_bit)) {
+		dev_info(dev, "disp va %s: SMI clock gated, larbs not read\n", when);
+		return;
+	}
+	for (i = 0; i < ARRAY_SIZE(mmsys->va_larb); i++) {
+		void __iomem *larb = mmsys->va_larb[i];
+
+		if (!larb)
+			continue;
+		for (p = 0, n = 0; p < MTK_MMSYS_VA_DUMP_PORTS; p++)
+			n += scnprintf(buf + n, sizeof(buf) - n, " %08x/%08x",
+				       readl(larb + SMI_LARB_SEC_CON(p)),
+				       readl(larb + SMI_LARB_NONSEC_CON(p)));
+		dev_info(dev, "disp va %s: larb%u ports 0..%u sec/nonsec con:%s\n",
+			 when, i, MTK_MMSYS_VA_DUMP_PORTS - 1, buf);
+	}
+}
+
+static bool mtk_mmsys_va_chain_on(struct mtk_mmsys *mmsys)
+{
+	return mmsys->va_iommu_np && mmsys->gce && mmsys->mminfra_cfg &&
+	       READ_ONCE(disp_va_chain);
+}
+
+/*
+ * The clocks first: an engine without its clock ignores writes. The gates
+ * come back from a power down at their reset value (gated), also those of
+ * clocks the clock framework still counts as enabled, so ungate everything
+ * the boot loader had left ungated.
+ */
+static void mtk_mmsys_boot_cg_restore(struct device *dev, struct mtk_mmsys *mmsys)
+{
+	const struct mtk_mmsys_boot_path *path = mmsys->data->boot_path;
+	unsigned int i;
+	u32 now, val;
+
+	for (i = 0; i < ARRAY_SIZE(mmsys->boot_cg); i++) {
+		now = readl(mmsys->regs + path->cg_sta[i]);
+		val = now & ~mmsys->boot_cg[i];
+		if (val)
+			writel(val, mmsys->regs + path->cg_clr[i]);
+		dev_info(dev, "boot path: clock gates %u: %08x -> %08x (boot %08x)\n",
+			 i, now, readl(mmsys->regs + path->cg_sta[i]),
+			 mmsys->boot_cg[i]);
+	}
+}
+
+/*
+ * A runtime PM reference on the display IOMMU of the DISP_VA chain: 0, or
+ * -ENODEV / the error of the resume; *@iommu is the device or NULL, to be
+ * put with put_device()
+ */
+static int mtk_mmsys_va_iommu_get(struct mtk_mmsys *mmsys,
+				  struct platform_device **iommu)
+{
+	*iommu = of_find_device_by_node(mmsys->va_iommu_np);
+	if (!*iommu || !device_is_bound(&(*iommu)->dev))
+		return -ENODEV;
+	return pm_runtime_resume_and_get(&(*iommu)->dev);
+}
+
+static const char *mtk_mmsys_va_iommu_state(struct platform_device *iommu,
+					    int ret)
+{
+	return !iommu ? "not found" : !device_is_bound(&iommu->dev) ?
+	       "not bound" : ret ? "resume failed" : "resumed";
+}
+
+/* The DISP_VA power-up chain, see disp_va_chain; returns whether it ended */
+static bool mtk_mmsys_disp_va_chain(struct device *dev, struct mtk_mmsys *mmsys)
+{
+	struct platform_device *iommu;
+	struct arm_smccc_res devapc;
+	int iommu_ret;
+	u32 pwr = 0;
+	bool acked, end = false;
+
+	mmsys->va_chains++;
+
+	/* 1. MM_INFRA is on: the DEVAPC call (GCE apsrc below, gce_init bit 0) */
+	arm_smccc_smc(MTK_MMSYS_SIP_CMDQ_CONTROL, MTK_MMSYS_SIP_DEVAPC_DISABLE,
+		      0, 0, 0, 0, 0, 0, &devapc);
+
+	/* 2. the display IOMMU resumed: secure bank restored */
+	iommu_ret = mtk_mmsys_va_iommu_get(mmsys, &iommu);
+
+	/* 3. DIS0 acked, or the firmware skips its program */
+	if (mmsys->spm_disp_pwr_con)
+		pwr = readl(mmsys->spm_disp_pwr_con);
+	acked = (pwr & SPM_PWR_CON_ACKS) == SPM_PWR_CON_ACKS;
+
+	/* 4. the handshake */
+	mtk_mmsys_va_dump(dev, mmsys, "before");
+	if (acked)
+		end = mtk_mmsys_disp_va(dev, mmsys,
+					READ_ONCE(gce_init) | GCE_INIT_APSRC, 0, NULL);
+	mtk_mmsys_va_dump(dev, mmsys, "after");
+
+	/* 5. the bank is backed up again at the IOMMU's runtime suspend */
+	if (!iommu_ret)
+		pm_runtime_put(&iommu->dev);
+
+	dev_info(dev, "disp va chain #%u: devapc a0 %#lx, display IOMMU %s (%d), DIS0_PWR_CON %08x%s, end token %s\n",
+		 mmsys->va_chains, devapc.a0,
+		 mtk_mmsys_va_iommu_state(iommu, iommu_ret),
+		 iommu_ret, pwr, acked ? "" : " (not acked: handshake skipped)",
+		 end ? "came" : "did not come");
+	if (iommu)
+		put_device(&iommu->dev);
+	return end;
+}
+
+/* Whether a kept block with a memory read (@dma_reg) reads memory now */
+static bool mtk_mmsys_kept_dma_on(const struct mtk_mmsys_keep_block *blk,
+				  const struct mtk_mmsys_kept *kept)
+{
+	return (readl(kept->regs) & BIT(0)) &&
+	       !(readl(kept->regs + blk->relay_reg) & blk->relay_mask) &&
+	       readl(kept->regs + blk->dma_reg);
+}
+
+/*
+ * Before the DISP_VA program turns translation on for their larb ports, no
+ * kept block may read a physical address: the layer enables and extended
+ * layers of the OVLs that only pass the background on (@layers) off, and a
+ * block with a live memory read (@dma_reg, POSTMASK0) set to relay
+ */
+static void mtk_mmsys_kept_dma_off(struct device *dev, struct mtk_mmsys *mmsys)
+{
+	const struct mtk_mmsys_boot_path *path = mmsys->data->boot_path;
+	unsigned int i;
+
+	for (i = 0; i < path->num_blocks; i++) {
+		const struct mtk_mmsys_keep_block *blk = &path->blocks[i];
+		const struct mtk_mmsys_kept *kept = &mmsys->kept[i];
+		u32 val;
+
+		if (!kept->vals || mtk_mmsys_kept_gated(mmsys, blk))
+			continue;
+		if (blk->layers) {
+			val = readl(kept->regs + blk->skip_reg);
+			if (val & blk->skip_mask)
+				writel(val & ~blk->skip_mask,
+				       kept->regs + blk->skip_reg);
+			if (blk->ext_layer_reg)
+				writel(0, kept->regs + blk->ext_layer_reg);
+		}
+		if (blk->dma_reg && blk->relay_mask &&
+		    mtk_mmsys_kept_dma_on(blk, kept)) {
+			val = readl(kept->regs + blk->relay_reg) | blk->relay_mask;
+			writel(val, kept->regs + blk->relay_reg);
+			dev_info(dev, "disp va run #%u: %s read memory at %08x: set to relay (+%#05x %08x)\n",
+				 mmsys->va_chains, blk->name,
+				 readl(kept->regs + blk->dma_reg), blk->relay_reg,
+				 readl(kept->regs + blk->relay_reg));
+		}
+	}
+}
+
+/* At probe: what the blocks with a memory read were left doing */
+static void mtk_mmsys_kept_dma_log(struct device *dev, struct mtk_mmsys *mmsys)
+{
+	const struct mtk_mmsys_boot_path *path = mmsys->data->boot_path;
+	unsigned int i;
+
+	for (i = 0; i < path->num_blocks; i++) {
+		const struct mtk_mmsys_keep_block *blk = &path->blocks[i];
+		const struct mtk_mmsys_kept *kept = &mmsys->kept[i];
+
+		if (!blk->dma_reg)
+			continue;
+		if (!kept->vals) {
+			dev_info(dev, "boot path: %s not in the path, its memory read not checked\n",
+				 blk->name);
+			continue;
+		}
+		dev_info(dev, "boot path: %s en %08x +%#05x %08x addr %08x: memory read %s\n",
+			 blk->name, readl(kept->regs), blk->relay_reg,
+			 readl(kept->regs + blk->relay_reg),
+			 readl(kept->regs + blk->dma_reg),
+			 mtk_mmsys_kept_dma_on(blk, kept) ? "ON" : "off");
+	}
+}
+
+static int mtk_mmsys_va_mminfra_cb(struct notifier_block *nb,
+				   unsigned long action, void *data)
+{
+	struct mtk_mmsys *mmsys = container_of(nb, struct mtk_mmsys, va_mminfra_nb);
+
+	if (action == GENPD_NOTIFY_OFF)
+		mmsys->va_mminfra_offs++;
+	return NOTIFY_OK;
+}
+
+static void mtk_mmsys_va_mminfra_remove(void *data)
+{
+	struct mtk_mmsys *mmsys = data;
+
+	dev_pm_genpd_remove_notifier(mmsys->va_mminfra_dev);
+	put_device(mmsys->va_mminfra_dev);
+}
+
+/*
+ * Count MM_INFRA power-offs from the first run on: a power domain notifier
+ * on the display IOMMU, which sits in MM_INFRA (as does GCE-D, which has no
+ * device here). Its driver registers none of its own.
+ */
+static void mtk_mmsys_va_mminfra_watch(struct device *dev, struct mtk_mmsys *mmsys,
+				       struct platform_device *iommu)
+{
+	int ret;
+
+	if (mmsys->va_mminfra_dev || !iommu)
+		return;
+	mmsys->va_mminfra_nb.notifier_call = mtk_mmsys_va_mminfra_cb;
+	ret = dev_pm_genpd_add_notifier(&iommu->dev, &mmsys->va_mminfra_nb);
+	if (ret) {
+		dev_info(dev, "disp va: MM_INFRA power-offs not counted (%d)\n", ret);
+		mmsys->va_mminfra_dev = ERR_PTR(ret);
+		return;
+	}
+	mmsys->va_mminfra_dev = get_device(&iommu->dev);
+	if (devm_add_action_or_reset(dev, mtk_mmsys_va_mminfra_remove, mmsys))
+		mmsys->va_mminfra_dev = ERR_PTR(-ENOMEM);
+}
+
+/* GCE-D after a run, see disp_va_gce_release */
+static void mtk_mmsys_gce_release(struct device *dev, struct mtk_mmsys *mmsys)
+{
+	int gctl = READ_ONCE(disp_va_gce_gctl);
+
+	if (!READ_ONCE(disp_va_gce_release))
+		return;
+	usleep_range(MTK_MMSYS_VA_SETTLE_US, 2 * MTK_MMSYS_VA_SETTLE_US);
+	if (gctl >= 0)
+		writel(gctl, mmsys->gce + GCE_GCTL_VALUE);
+	writel(MMINFRA_CG0_GCE, mmsys->mminfra_cfg + MMINFRA_CG_SET0);
+	writel(MMINFRA_CG1_GCE26M, mmsys->mminfra_cfg + MMINFRA_CG_SET1);
+	dev_info(dev, "disp va run #%u: GCE-D released: mminfra cg %08x %08x, gctl %s\n",
+		 mmsys->va_chains, readl(mmsys->mminfra_cfg + MMINFRA_CG_CON0),
+		 readl(mmsys->mminfra_cfg + MMINFRA_CG_CON1),
+		 gctl >= 0 ? "written" : "untouched");
+}
+
+/*
+ * mmsys 0x0fc: 0x111 at boot, 0 after a power cycle of DISP. Not written:
+ * a write does not read back even after the program, no driver of the
+ * display writes it, and the picture does not depend on it.
+ * Only logged next to the boot value.
+ */
+static void mtk_mmsys_sec_sta_log(struct device *dev, struct mtk_mmsys *mmsys)
+{
+	dev_info(dev, "disp va run #%u: mmsys 0x0fc %08x (boot %08x)\n",
+		 mmsys->va_chains, readl(mmsys->regs + MMSYS_SEC_STA),
+		 mmsys->sec_sta_boot);
+}
+
+/*
+ * The DISP_VA program for a display behind the M4U, run by
+ * mtk_mmsys_disp_va_enable().
+ * The caller has the display powered (DIS0, and MM_INFRA above it), the
+ * display IOMMU's bank 0 programmed (its runtime resume through the larb
+ * and the SMI common), its own layers off and NONSEC_CON MMU_EN set on its
+ * larb ports (mtk-smi, at the larb's runtime resume). Then, in this order:
+ *  1. the GCE-D clocks on, then the DEVAPC call (x1 = 7, GCE VA mode) and
+ *     GCE_GCTL_VALUE = 0x20002, as after every MM_INFRA power-on;
+ *  2. the boot loader's mmsys clock gates and the one of the engine the
+ *     program writes last (WDMA1), so that its register writes complete;
+ *     the WDMA1 gate stays open until DISP goes off: the program writes
+ *     WDMA1 after its end token, and that write cannot be seen complete;
+ *  3. the layers and extended layers of the other kept OVLs off, and
+ *     POSTMASK0 set to relay if it reads its pattern from memory;
+ *  4. a runtime PM reference on the display IOMMU;
+ *  5. DIS0 acked (DIS0_PWR_CON bits 31:30), else the firmware skips;
+ *  6. one log line of that state, then up to MTK_MMSYS_VA_ATTEMPTS tries,
+ *     1 ms apart, each: with the IOMMU's secure bank the secure bank init
+ *     (SiP 0x514 a1 0x400; a valid bank 4 then does not depend on an
+ *     earlier backup/restore pair), token 693 reset, SiP
+ *     0x518 x1 = 1, token 692 set, token 693 awaited for up to 20 ms;
+ *  7. GCE-D released (disp_va_gce_release), the IOMMU reference dropped;
+ *  8. start token taken and end token set, both required.
+ * The run logs the DISP and MM_INFRA power-offs since the previous run.
+ * Returns 0 when the program ran, -EIO otherwise.
+ */
+static int mtk_mmsys_disp_va_run(struct device *dev, struct mtk_mmsys *mmsys)
+{
+	const struct mtk_mmsys_boot_path *path = mmsys->data->boot_path;
+	struct arm_smccc_res devapc, bank = { 0 };
+	struct platform_device *iommu;
+	unsigned int dis0_offs, mminfra_offs, attempt = 0;
+	bool acked, taken = false, end = false, va_cg = false, bank_init;
+	u32 cg0, cg1, pwr = 0, va_mode;
+	int iommu_ret;
+
+	mmsys->va_chains++;
+	dis0_offs = mmsys->va_dis0_offs;
+	mminfra_offs = mmsys->va_mminfra_offs;
+
+	/* 1. MM_INFRA is on: GCE-D clocked first, then VA mode and apsrc */
+	mtk_mmsys_gce_clks_on(mmsys, &cg0, &cg1);
+	arm_smccc_smc(MTK_MMSYS_SIP_CMDQ_CONTROL, MTK_MMSYS_SIP_DEVAPC_DISABLE,
+		      0, 0, 0, 0, 0, 0, &devapc);
+	writel(GCE_GCTL_APSRC, mmsys->gce + GCE_GCTL_VALUE);
+
+	/* 2. the clocks of what the program writes */
+	mtk_mmsys_boot_cg_restore(dev, mmsys);
+	if (path->va_cg_bit >= 0 &&
+	    (readl(mmsys->regs + path->cg_sta[0]) & BIT(path->va_cg_bit))) {
+		writel(BIT(path->va_cg_bit), mmsys->regs + path->cg_clr[0]);
+		va_cg = true;
+	}
+
+	/* 3. no layer of ours reads a physical address once it translates */
+	mtk_mmsys_kept_dma_off(dev, mmsys);
+
+	/* 4. the display IOMMU on */
+	iommu_ret = mtk_mmsys_va_iommu_get(mmsys, &iommu);
+	if (!iommu_ret)
+		mtk_mmsys_va_mminfra_watch(dev, mmsys, iommu);
+	bank_init = !iommu_ret && mmsys->va_bank && READ_ONCE(disp_va_bank_init);
+
+	/* 5. DIS0 acked */
+	if (mmsys->spm_disp_pwr_con)
+		pwr = readl(mmsys->spm_disp_pwr_con);
+	acked = (pwr & SPM_PWR_CON_ACKS) == SPM_PWR_CON_ACKS;
+
+	/* 6. what the firmware finds, right before the program */
+	va_mode = readl(mmsys->gce + GCE_VA_MODE_CTL);
+	dev_info(dev, "disp va run #%u: since run #%u DISP off +%u (%u), MM_INFRA off %s%u (%u)%s\n",
+		 mmsys->va_chains, mmsys->va_chains - 1,
+		 dis0_offs - mmsys->va_last_dis0_offs, dis0_offs,
+		 IS_ERR_OR_NULL(mmsys->va_mminfra_dev) ? "n/a " : "+",
+		 mminfra_offs - mmsys->va_last_mminfra_offs, mminfra_offs,
+		 va_cg ? "; WDMA1 gate opened, open until DISP goes off" : "");
+	mmsys->va_last_dis0_offs = dis0_offs;
+	mmsys->va_last_mminfra_offs = mminfra_offs;
+	dev_info(dev, "disp va run #%u: DIS0_PWR_CON %08x (%s), GCE+0x54 %08x (va mode %s), mminfra cg %08x %08x -> %08x %08x, mmsys cg %08x %08x, devapc a0 %#lx, display IOMMU %s (%d), bank 4 init (a1 %#x) %s\n",
+		 mmsys->va_chains, pwr, acked ? "acked" : "NOT acked", va_mode,
+		 va_mode & GCE_VA_MODE ? "on" : "OFF", cg0, cg1,
+		 readl(mmsys->mminfra_cfg + MMINFRA_CG_CON0),
+		 readl(mmsys->mminfra_cfg + MMINFRA_CG_CON1),
+		 readl(mmsys->regs + path->cg_sta[0]),
+		 readl(mmsys->regs + path->cg_sta[1]), devapc.a0,
+		 mtk_mmsys_va_iommu_state(iommu, iommu_ret), iommu_ret,
+		 MTK_MMSYS_IOMMU_SEC_BANK4_INIT,
+		 bank_init ? "before each try" : "not issued");
+
+	mtk_mmsys_va_dump(dev, mmsys, "before");
+	while (acked && !iommu_ret && attempt < MTK_MMSYS_VA_ATTEMPTS) {
+		if (attempt++)
+			usleep_range(MTK_MMSYS_VA_GAP_US, MTK_MMSYS_VA_GAP_US + 100);
+		if (bank_init)
+			arm_smccc_smc(MTK_SIP_KERNEL_IOMMU_CONTROL,
+				      MTK_MMSYS_IOMMU_SEC_BANK4_INIT,
+				      0, 0, 0, 0, 0, 0, &bank);
+		end = mtk_mmsys_disp_va(dev, mmsys,
+					READ_ONCE(gce_init) | GCE_INIT_APSRC,
+					MTK_MMSYS_VA_TIMEOUT_US, &taken);
+		dev_info(dev, "disp va run #%u: try %u/%u: bank 4 init a0 %s%#lx, start token %s, end token %u\n",
+			 mmsys->va_chains, attempt, MTK_MMSYS_VA_ATTEMPTS,
+			 bank_init ? "" : "(not issued) ", bank.a0,
+			 taken ? "taken" : "NOT taken", end);
+		if (taken && end)
+			break;
+	}
+	mtk_mmsys_va_dump(dev, mmsys, "after");
+
+	/* 7. GCE-D as when nothing uses it */
+	mtk_mmsys_gce_release(dev, mmsys);
+
+	/* the secure bank is backed up again at the IOMMU's runtime suspend */
+	if (!iommu_ret)
+		pm_runtime_put(&iommu->dev);
+	if (iommu)
+		put_device(&iommu->dev);
+
+	/* 8. */
+	if (!acked || iommu_ret || !taken || !end) {
+		dev_err(dev, "disp va run #%u: DISP_VA program did NOT run (%s): display not enabled\n",
+			mmsys->va_chains,
+			!acked ? "DIS0 not acked, handshake skipped" :
+			iommu_ret ? "display IOMMU not resumed, handshake skipped" :
+			!taken ? "start token not taken in any try" :
+			"no end token in any try");
+		return -EIO;
+	}
+	dev_info(dev, "disp va run #%u: DISP_VA program ran at try %u/%u (start token taken, end token 1): display ports translate, mmsys config open\n",
+		 mmsys->va_chains, attempt, MTK_MMSYS_VA_ATTEMPTS);
+	mtk_mmsys_sec_sta_log(dev, mmsys);
+	return 0;
 }
 
 /* Write the mmsys block of the path again; registers that do not read back */
@@ -592,6 +1170,97 @@ static unsigned int mtk_mmsys_boot_path_rewrite0(struct mtk_mmsys *mmsys)
 			stuck++;
 	}
 	return stuck;
+}
+
+static void mtk_mmsys_put_node(void *np)
+{
+	of_node_put(np);
+}
+
+/* DISP is going off: the DISP_VA program has to run again after it */
+static int mtk_mmsys_va_genpd_cb(struct notifier_block *nb,
+				 unsigned long action, void *data)
+{
+	struct mtk_mmsys *mmsys = container_of(nb, struct mtk_mmsys, va_genpd_nb);
+
+	if (action == GENPD_NOTIFY_OFF) {
+		WRITE_ONCE(mmsys->va_ran, false);
+		mmsys->va_dis0_offs++;
+	}
+	return NOTIFY_OK;
+}
+
+static void mtk_mmsys_va_genpd_remove(void *dev)
+{
+	dev_pm_genpd_remove_notifier(dev);
+}
+
+/* disp_va_chain: the display IOMMU of the DT and the registers it checks */
+static int mtk_mmsys_va_chain_setup(struct device *dev, struct mtk_mmsys *mmsys)
+{
+	const struct mtk_mmsys_boot_path *path = mmsys->data->boot_path;
+	struct device_node *np;
+	unsigned int i;
+	int ret, nb_ret;
+
+	if (!path->gce_base)
+		return 0;
+	np = of_parse_phandle(dev->of_node, "mediatek,disp-va-iommu", 0);
+	if (!np)
+		return 0;
+	ret = devm_add_action_or_reset(dev, mtk_mmsys_put_node, np);
+	if (ret)
+		return ret;
+	mmsys->va_iommu_np = np;
+
+	if (path->spm_disp_pwr_con)
+		mmsys->spm_disp_pwr_con = devm_ioremap(dev, path->spm_disp_pwr_con, 4);
+	for (i = 0; i < ARRAY_SIZE(mmsys->va_larb); i++)
+		if (path->larb_base[i])
+			mmsys->va_larb[i] = devm_ioremap(dev, path->larb_base[i], SZ_4K);
+
+	mmsys->va_bank = of_property_read_bool(np, "mediatek,secure-bank");
+	mmsys->sec_sta_boot = readl(mmsys->regs + MMSYS_SEC_STA);
+
+	/* DISP power-offs, for mtk_mmsys_disp_va_enable() */
+	mmsys->va_genpd_nb.notifier_call = mtk_mmsys_va_genpd_cb;
+	nb_ret = dev_pm_genpd_add_notifier(dev, &mmsys->va_genpd_nb);
+	if (!nb_ret) {
+		ret = devm_add_action_or_reset(dev, mtk_mmsys_va_genpd_remove, dev);
+		if (ret)
+			return ret;
+	}
+
+	dev_info(dev, "DISP_VA chain through %pOF before the path write-back: %s; DISP power-off notifier %s (%d)\n",
+		 np, READ_ONCE(disp_va_chain) ? "on" : "off (disp_va_chain=0)",
+		 nb_ret ? "not registered, path registers tell" : "registered",
+		 nb_ret);
+	mtk_mmsys_va_dump(dev, mmsys, "at probe");
+	return 0;
+}
+
+/*
+ * Whether an enabled node of the block's owner_compat has its registers at
+ * @pa, the address of the block: several blocks may share a compatible
+ * (the display larbs), and only the one at that address is the block.
+ */
+static bool mtk_mmsys_block_owned(const struct mtk_mmsys_keep_block *blk,
+				  resource_size_t pa)
+{
+	struct device_node *np;
+	struct resource r;
+
+	if (!blk->owner_compat)
+		return false;
+
+	for_each_compatible_node(np, NULL, blk->owner_compat) {
+		if (!of_device_is_available(np) ||
+		    of_address_to_resource(np, 0, &r) || r.start != pa)
+			continue;
+		of_node_put(np);
+		return true;
+	}
+	return false;
 }
 
 static int mtk_mmsys_boot_path_read(struct device *dev, struct mtk_mmsys *mmsys,
@@ -616,18 +1285,10 @@ static int mtk_mmsys_boot_path_read(struct device *dev, struct mtk_mmsys *mmsys,
 		const struct mtk_mmsys_keep_block *blk = &path->blocks[i];
 
 		/* a block with a driver of its own is left to that driver */
-		if (blk->owner_compat) {
-			struct device_node *np;
-			bool owned;
-
-			np = of_find_compatible_node(NULL, NULL, blk->owner_compat);
-			owned = np && of_device_is_available(np);
-			of_node_put(np);
-			if (owned) {
-				dev_dbg(dev, "boot path: %s has a driver, not kept\n",
-					blk->name);
-				continue;
-			}
+		if (mtk_mmsys_block_owned(blk, res->start + blk->offset)) {
+			dev_dbg(dev, "boot path: %s has a driver, not kept\n",
+				blk->name);
+			continue;
 		}
 
 		/* a block left without its clock is not in the path */
@@ -665,6 +1326,7 @@ static int mtk_mmsys_boot_path_read(struct device *dev, struct mtk_mmsys *mmsys,
 
 	mmsys->kept = kept;
 	mtk_mmsys_cfg_read(dev, mmsys);
+	mtk_mmsys_kept_dma_log(dev, mmsys);
 	if (path->gce_base) {
 		mmsys->gce = devm_ioremap(dev, path->gce_base, GCE_MAP_SIZE);
 		mmsys->mminfra_cfg = devm_ioremap(dev, path->mminfra_cfg_base, SZ_4K);
@@ -672,7 +1334,7 @@ static int mtk_mmsys_boot_path_read(struct device *dev, struct mtk_mmsys *mmsys,
 	dev_info(dev, "keeping the display path of the boot loader (clock gates %08x %08x)\n",
 		 mmsys->boot_cg[0], mmsys->boot_cg[1]);
 
-	return 0;
+	return mtk_mmsys_va_chain_setup(dev, mmsys);
 }
 
 /* Number of mmsys registers and clock gates that differ from the boot state */
@@ -712,27 +1374,20 @@ static void mtk_mmsys_boot_path_restore(struct device *dev,
 	const struct mtk_mmsys_boot_path *path = mmsys->data->boot_path;
 	char lost_in[320], stuck_in[320];
 	unsigned int i, j, len = 0, slen = 0, stuck0 = 0;
+	bool chain = mtk_mmsys_va_chain_on(mmsys);
 	u32 val;
 
 	lost_in[0] = '\0';
 	stuck_in[0] = '\0';
 
-	/*
-	 * The clocks first: an engine without its clock ignores writes. The
-	 * gates come back from a power down at their reset value (gated),
-	 * also those of clocks the clock framework still counts as enabled,
-	 * so ungate everything the boot loader had left ungated.
-	 */
-	for (i = 0; i < ARRAY_SIZE(mmsys->boot_cg); i++) {
-		u32 now = readl(mmsys->regs + path->cg_sta[i]);
+	mtk_mmsys_boot_cg_restore(dev, mmsys);
 
-		val = now & ~mmsys->boot_cg[i];
-		if (val)
-			writel(val, mmsys->regs + path->cg_clr[i]);
-		dev_info(dev, "boot path: clock gates %u: %08x -> %08x (boot %08x)\n",
-			 i, now, readl(mmsys->regs + path->cg_sta[i]),
-			 mmsys->boot_cg[i]);
-	}
+	/*
+	 * The firmware opens the config again before the path is written;
+	 * not again if mtk_mmsys_disp_va_enable() ran it since this power-on
+	 */
+	if (chain && !READ_ONCE(mmsys->va_ran))
+		mtk_mmsys_disp_va_chain(dev, mmsys);
 
 	for (i = 0; i < path->num_blocks; i++) {
 		const struct mtk_mmsys_keep_block *blk = &path->blocks[i];
@@ -796,6 +1451,13 @@ static void mtk_mmsys_boot_path_restore(struct device *dev,
 
 	mtk_mmsys_cfg_compare(dev, mmsys);
 
+	/* the retries below are the steps the chain already took */
+	if (chain) {
+		dev_info(dev, "boot path: %u mmsys registers do not read back after the DISP_VA chain\n",
+			 stuck0);
+		return;
+	}
+
 	if (READ_ONCE(devapc_retry)) {
 		struct arm_smccc_res res;
 
@@ -808,7 +1470,7 @@ static void mtk_mmsys_boot_path_restore(struct device *dev,
 	}
 
 	if (stuck0 && READ_ONCE(disp_va)) {
-		mtk_mmsys_disp_va(dev, mmsys);
+		mtk_mmsys_disp_va(dev, mmsys, READ_ONCE(gce_init), 0, NULL);
 		stuck0 = mtk_mmsys_boot_path_rewrite0(mmsys);
 		dev_info(dev, "boot path: after the DISP_VA handshake: %u mmsys registers still do not read back\n",
 			 stuck0);
@@ -836,6 +1498,49 @@ static void mtk_mmsys_boot_path_check(struct device *dev, struct mtk_mmsys *mmsy
 	dev_info(dev, "display path lost the boot loader state (%u registers), written back\n",
 		 lost);
 }
+
+/**
+ * mtk_mmsys_disp_va_enable() - Run the DISP_VA program for a display behind
+ *				the M4U, if it has not run since DISP went on
+ * @dev: The mmsys device
+ *
+ * MT6878 with "mediatek,disp-va-iommu": the secure firmware's DISP_VA
+ * program opens the mmsys config (0x0fc, the crossbars) to non-secure
+ * writes and turns translation on for the display larb ports. It has to
+ * run before the path is written and before the first frame that reads an
+ * IOVA: at the first display enable after the boot loader (which left the
+ * ports in bypass), and after every power-on of DISP. The caller, the CRTC
+ * enable of the DRM driver, has the display powered, its layers off and its
+ * larb ports' NONSEC_CON MMU_EN set, and calls this before
+ * mtk_mmsys_ddp_connect(); the boot path write-back of that connect then
+ * does not run the chain a second time. A DISP power-off is seen by a power
+ * domain notifier, and by the path registers that lost the boot state.
+ *
+ * Return: 0 when the program ran now or earlier in this power-on of DISP,
+ * -EOPNOTSUPP without a DISP_VA chain (no "mediatek,disp-va-iommu", no boot
+ * loader path, or mtk_mmsys.disp_va_chain=0), -EIO when it did not run.
+ */
+int mtk_mmsys_disp_va_enable(struct device *dev)
+{
+	struct mtk_mmsys *mmsys = dev_get_drvdata(dev);
+	unsigned int lost;
+	int ret;
+
+	if (!mmsys->kept || !mtk_mmsys_va_chain_on(mmsys))
+		return -EOPNOTSUPP;
+
+	lost = mtk_mmsys_boot_path_lost(dev, mmsys);
+	if (READ_ONCE(mmsys->va_ran) && !lost)
+		return 0;
+
+	dev_info(dev, "disp va: %s (DISP off %u times, %u path registers lost): DISP_VA program before the path is written\n",
+		 mmsys->va_chains ? "display power-on" : "first display enable",
+		 mmsys->va_dis0_offs, lost);
+	ret = mtk_mmsys_disp_va_run(dev, mmsys);
+	WRITE_ONCE(mmsys->va_ran, !ret);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mtk_mmsys_disp_va_enable);
 
 static int mtk_mmsys_boot_path_show(struct seq_file *s, void *data)
 {
@@ -1285,6 +1990,10 @@ static int mtk_mmsys_suspend(struct device *dev)
 		dev_info(dev, "keeping the display power domain on for the sleep\n");
 		mtk_mmsys_gce_apsrc_off(dev, mmsys);
 		mtk_mmsys_sleep_reqs(dev, mmsys);
+	} else if (mmsys->kept) {
+		dev_info(dev, "display power domain may go off for the sleep, DISP_VA chain %s\n",
+			 mtk_mmsys_va_chain_on(mmsys) ? "armed" :
+			 "not armed: the display will freeze");
 	}
 	return 0;
 }
