@@ -399,4 +399,13 @@ config RISCV_SBI_MPXY_MBOX
 	  or HS-mode hypervisor). Say Y here, unless you are sure you do not
 	  need this.
 
+config MTK_TINYSYS_MBOX
+	tristate "MediaTek tinysys (SSPM) Mailbox Support"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	help
+	  The doorbell pair between the application processor and the SSPM
+	  power management microcontroller of MediaTek SoCs such as the
+	  MT6878, used as the SCMI mailbox transport to its platform firmware.
+	  Say Y or m here if you want to talk SCMI to the SSPM.
+
 endif
