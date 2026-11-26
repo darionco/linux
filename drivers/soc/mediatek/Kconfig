@@ -121,4 +121,22 @@ config TITAN2E_DSI_KICK
 	  Periodically restarts the bootloader-configured display mutex and
 	  DSI engine so the command-mode panel shows the simple-framebuffer.
 
+config MTK_APU_PWR
+	tristate "MediaTek MT6878 APU power controller cycle"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF && HAVE_ARM_SMCCC
+	select MFD_SYSCON
+	select REGMAP
+	help
+	  Say yes here to be able to take the APU of the MediaTek MT6878
+	  once through its power controller, on and back off, so that the
+	  SPM sleep handshake with the APU can complete. The driver touches
+	  nothing at probe. The cycle runs in stages, each one only when
+	  userspace writes a (read only), b (wake), w (wake and clock gate
+	  enable) or r (boot the APU RISC-V core after w, which then takes
+	  the APU into deep idle itself) to the device attribute "stage".
+	  With the module parameter autostart (off by default) the kernel
+	  runs w then r once by itself, autostart_delay seconds (default
+	  20) after the boot has completed.
+
 endmenu
