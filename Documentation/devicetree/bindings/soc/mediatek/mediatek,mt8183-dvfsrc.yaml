@@ -23,6 +23,7 @@ properties:
   compatible:
     oneOf:
       - enum:
+          - mediatek,mt6878-dvfsrc
           - mediatek,mt6893-dvfsrc
           - mediatek,mt8183-dvfsrc
           - mediatek,mt8195-dvfsrc
@@ -38,6 +39,12 @@ properties:
     items:
       - description: Clock that drives the DVFSRC MCU
 
+  mediatek,spm:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      System controller of the SPM. The DVFSRC firmware interface also
+      changes the SPM software flags; they are read back from there.
+
   regulators:
     type: object
     $ref: /schemas/regulator/mediatek,mt6873-dvfsrc-regulator.yaml#
@@ -49,6 +56,17 @@ properties:
 required:
   - compatible
   - reg
+
+allOf:
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: mediatek,mt6878-dvfsrc
+    then:
+      properties:
+        mediatek,spm: false
 
 additionalProperties: false
 
