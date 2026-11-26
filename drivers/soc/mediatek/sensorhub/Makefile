@@ -4,3 +4,4 @@
 
 obj-$(CONFIG_MTK_SENSOR_SUPPORT) += core/
 obj-$(CONFIG_MTK_SENSORHUB) += sensorhub/
+obj-$(CONFIG_MTK_SENSORHUB_IIO) += iio/
