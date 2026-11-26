@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6878-sspm.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 SSPM (power management coprocessor)
+
+maintainers:
+  - serlk <22211586+Serlk@users.noreply.github.com>
+
+description: |
+  The SSPM runs the SCMI platform firmware; it is loaded and started by
+  the boot loader. The kernel reaches it as an SCMI client over the
+  tinysys mailbox, and uses this node to find the coprocessor's register
+  blocks and its shared mailbox SRAM. The application processor's side
+  of it is bound as an SCMI device, so the SCMI node under /firmware
+  must enable the MediaTek tinysys vendor protocol.
+
+properties:
+  compatible:
+    const: mediatek,mt6878-sspm
+
+  reg:
+    minItems: 3
+    maxItems: 3
+    description:
+      The SSPM base block (its control window), its config registers and
+      the shared mailbox SRAM the time base is written to.
+
+  reg-names:
+    minItems: 3
+    maxItems: 3
+    items:
+      - const: sspm_base
+      - const: cfgreg
+      - const: mbox_share
+
+  interrupts:
+    maxItems: 1
+    description: The IPC interrupt of the coprocessor, kept for the firmware.
+
+  memory-region:
+    maxItems: 1
+    description:
+      The shared reserved memory the firmware logs into. The board must
+      name the carveout the running LK hands to the SSPM explicitly: the
+      fallback lookup by the "mediatek,sspm_ap-shared" mblock compatible
+      can land on an alias that overlaps the secure side, which wedges
+      the boot.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    sspm@1c300000 {
+        compatible = "mediatek,mt6878-sspm";
+        reg = <0x1c300000 0x2c000>, <0x1c340000 0x10000>,
+              <0x1c380000 0x80>;
+        reg-names = "sspm_base", "cfgreg", "mbox_share";
+        interrupts = <GIC_SPI 508 IRQ_TYPE_LEVEL_HIGH 0>;
+        interrupt-names = "ipc";
+    };
