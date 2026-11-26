@@ -31,6 +31,17 @@ config MTK_LPM
 	  clocks and PLLs switched off for the sleep only, and the report of
 	  what woke the system and how deep it slept.
 
+config MTK_SSPM
+	tristate "MediaTek MT6878 SSPM platform client"
+	depends on ARM_SCMI_PROTOCOL && MTK_SCMI_TINYSYS_EXT && OF_RESERVED_MEM
+	help
+	  The application processor's side of the SSPM, the power management
+	  microcontroller of the MT6878 that runs the SCMI platform firmware:
+	  the platform init with the shared reserved memory, the alive query
+	  and the time base the downstream kernel gives it (frozen for a
+	  system sleep), all through the SCMI tinysys vendor protocol.
+	  The module is called mtk-sspm.
+
 config MTK_DEVAPC
 	tristate "Mediatek Device APC Support"
 	help
