@@ -9,10 +9,12 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/iopoll.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/soc/mediatek/dvfsrc.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 
@@ -23,6 +25,9 @@
 #define DVFSRC_V1_LEVEL_TARGET_LEVEL	GENMASK(15, 0)
 #define DVFSRC_TGT_LEVEL_IDLE		0x00
 #define DVFSRC_V1_LEVEL_CURRENT_LEVEL	GENMASK(31, 16)
+
+#define DVFSRC_V3_LEVEL_CURRENT_LEVEL	GENMASK(5, 0)
+#define DVFSRC_V3_LEVEL_TARGET_LEVEL	GENMASK(13, 8)
 
 #define DVFSRC_V4_LEVEL_TARGET_LEVEL	GENMASK(15, 8)
 #define DVFSRC_V4_LEVEL_TARGET_PRESENT	BIT(16)
@@ -57,6 +62,22 @@
 #define MTK_SIP_DVFSRC_INIT		0x0
 #define MTK_SIP_DVFSRC_START		0x1
 
+/* INIT return: the SPM firmware is not loaded or not kicked yet */
+#define MTK_SIP_DVFSRC_E_NOT_READY	-2
+
+/* SPM_SW_FLAG_0 in the SPM block, read for the bring-up log only */
+#define SPM_SW_FLAG_0			0x600
+
+static bool mt6878_start;
+module_param(mt6878_start, bool, 0444);
+MODULE_PARM_DESC(mt6878_start,
+		 "MT6878: initialise and start DVFSRC through the firmware (default: off)");
+
+static int mt6878_floor = -1;
+module_param(mt6878_floor, int, 0444);
+MODULE_PARM_DESC(mt6878_floor,
+		 "MT6878: software floor vote placed before start, as OPP index; never below the level found at probe (default: -1 = that level)");
+
 enum mtk_dvfsrc_bw_type {
 	DVFSRC_BW_AVG,
 	DVFSRC_BW_PEAK,
@@ -84,14 +105,32 @@ struct mtk_dvfsrc {
 	const struct dvfsrc_soc_data *dvd;
 	const struct dvfsrc_opp_desc *curr_opps;
 	void __iomem *regs;
+	struct regmap *spm;
 	int dram_type;
+	int floor_opp;
 };
 
 struct dvfsrc_soc_data {
 	const int *regs;
 	const u8 *bw_units;
 	const bool has_emi_ddr;
+
+	/*
+	 * @start_opt_in: firmware INIT and START only on request (module
+	 * parameter), with a software floor vote placed before START.
+	 */
+	const bool start_opt_in;
+
+	/* @clk_optional: the DVFSRC clock is not described for this SoC */
+	const bool clk_optional;
+
 	const struct dvfsrc_opp_desc *opps_desc;
+
+	/*
+	 * @num_opp_desc: entries in @opps_desc; when set, a DRAM type
+	 * reported by the firmware beyond it uses the first entry.
+	 */
+	u32 num_opp_desc;
 	u32 (*calc_dram_bw)(struct mtk_dvfsrc *dvfsrc, enum mtk_dvfsrc_bw_type type, u64 bw);
 	u32 (*get_target_level)(struct mtk_dvfsrc *dvfsrc);
 	u32 (*get_current_level)(struct mtk_dvfsrc *dvfsrc);
@@ -149,7 +188,20 @@ enum dvfsrc_regs {
 	DVFSRC_TARGET_GEAR,
 	DVFSRC_GEAR_INFO_L,
 	DVFSRC_GEAR_INFO_H,
+	DVFSRC_SW_FORCE_BW,
 	DVFSRC_REGS_MAX,
+};
+
+static const int dvfsrc_mt6878_regs[] = {
+	[DVFSRC_BASIC_CONTROL] = 0x0,
+	[DVFSRC_SW_REQ] = 0x18,
+	[DVFSRC_VCORE] = 0x80,
+	[DVFSRC_SW_BW] = 0x1e8,
+	[DVFSRC_SW_PEAK_BW] = 0x1f4,
+	[DVFSRC_SW_FORCE_BW] = 0x200,
+	[DVFSRC_SW_HRT_BW] = 0x20c,
+	[DVFSRC_LEVEL] = 0x5f0,
+	[DVFSRC_TARGET_LEVEL] = 0x5f0,
 };
 
 static const int dvfsrc_mt8183_regs[] = {
@@ -313,6 +365,29 @@ static u32 dvfsrc_get_current_level_v2(struct mtk_dvfsrc *dvfsrc)
 	return 0;
 }
 
+static u32 dvfsrc_get_target_level_v3(struct mtk_dvfsrc *dvfsrc)
+{
+	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_TARGET_LEVEL);
+
+	if (val & DVFSRC_V4_LEVEL_TARGET_PRESENT)
+		return FIELD_GET(DVFSRC_V3_LEVEL_TARGET_LEVEL, val) + 1;
+	return 0;
+}
+
+static u32 dvfsrc_get_current_level_v3(struct mtk_dvfsrc *dvfsrc)
+{
+	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_LEVEL);
+	u32 gear = FIELD_GET(DVFSRC_V3_LEVEL_CURRENT_LEVEL, val);
+	u32 num_opp = dvfsrc->curr_opps->num_opp;
+
+	/* Gear 0 is the highest OPP, the table is in ascending order */
+	if (gear < num_opp)
+		return num_opp - 1 - gear;
+
+	/* Zero for an invalid gear */
+	return 0;
+}
+
 static u32 dvfsrc_get_target_level_v4(struct mtk_dvfsrc *dvfsrc)
 {
 	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_TARGET_LEVEL);
@@ -460,6 +535,25 @@ static void dvfsrc_set_opp_level_v1(struct mtk_dvfsrc *dvfsrc, u32 level)
 	val |= FIELD_PREP(DVFSRC_V1_SW_REQ2_VCORE_LEVEL, opp->vcore_opp);
 
 	dev_dbg(dvfsrc->dev, "vcore_opp: %d, dram_opp: %d\n", opp->vcore_opp, opp->dram_opp);
+	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, val);
+}
+
+static void dvfsrc_set_opp_level_v3(struct mtk_dvfsrc *dvfsrc, u32 level)
+{
+	const struct dvfsrc_opp *opp;
+	u32 val;
+
+	if (level >= dvfsrc->curr_opps->num_opp)
+		level = dvfsrc->curr_opps->num_opp - 1;
+	opp = &dvfsrc->curr_opps->opps[level];
+
+	/* A full OPP vote: both the DRAM and the Vcore level of the OPP */
+	val = dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ);
+	val &= ~(DVFSRC_V4_SW_REQ_DRAM_LEVEL | DVFSRC_V2_SW_REQ_VCORE_LEVEL);
+	val |= FIELD_PREP(DVFSRC_V4_SW_REQ_DRAM_LEVEL, opp->dram_opp);
+	val |= FIELD_PREP(DVFSRC_V2_SW_REQ_VCORE_LEVEL, opp->vcore_opp);
+
+	dev_dbg(dvfsrc->dev, "vcore_opp: %u, dram_opp: %u\n", opp->vcore_opp, opp->dram_opp);
 	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, val);
 }
 
@@ -647,6 +741,190 @@ int mtk_dvfsrc_query_info(const struct device *dev, u32 cmd, int *data)
 }
 EXPORT_SYMBOL(mtk_dvfsrc_query_info);
 
+static int mtk_dvfsrc_get_opps(struct mtk_dvfsrc *dvfsrc)
+{
+	const struct dvfsrc_soc_data *dvd = dvfsrc->dvd;
+	int idx = dvfsrc->dram_type;
+
+	/* Newer versions of the DVFSRC MCU have pre-programmed gear tables */
+	if (dvd->get_hw_opps)
+		return dvd->get_hw_opps(dvfsrc);
+
+	if (dvd->num_opp_desc && (idx < 0 || idx >= dvd->num_opp_desc))
+		idx = 0;
+
+	dvfsrc->curr_opps = &dvd->opps_desc[idx];
+
+	return 0;
+}
+
+static void dvfsrc_set_floor(struct mtk_dvfsrc *dvfsrc, int opp)
+{
+	/* OPP 0 is the lowest: a vote for it is no vote */
+	dvfsrc->dvd->set_opp_level(dvfsrc, opp < 0 ? 0 : opp);
+	dvfsrc->floor_opp = opp < 0 ? -1 : opp;
+}
+
+static ssize_t floor_opp_show(struct device *dev, struct device_attribute *attr,
+			      char *buf)
+{
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", dvfsrc->floor_opp);
+}
+
+static ssize_t floor_opp_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+	int old = dvfsrc->floor_opp;
+	int val, ret;
+
+	ret = kstrtoint(buf, 0, &val);
+	if (ret)
+		return ret;
+
+	if (val >= (int)dvfsrc->curr_opps->num_opp)
+		return -EINVAL;
+
+	dvfsrc_set_floor(dvfsrc, val);
+	dev_info(dev, "floor opp %d -> %d, sw_req %#x\n", old, dvfsrc->floor_opp,
+		 dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ));
+
+	return count;
+}
+static DEVICE_ATTR_RW(floor_opp);
+
+static ssize_t current_opp_show(struct device *dev, struct device_attribute *attr,
+				char *buf)
+{
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", dvfsrc->dvd->get_current_level(dvfsrc));
+}
+static DEVICE_ATTR_RO(current_opp);
+
+static struct attribute *dvfsrc_floor_attrs[] = {
+	&dev_attr_floor_opp.attr,
+	&dev_attr_current_opp.attr,
+	NULL
+};
+
+static const struct attribute_group dvfsrc_floor_group = {
+	.attrs = dvfsrc_floor_attrs,
+};
+
+static void dvfsrc_fmt_spm_flag(struct mtk_dvfsrc *dvfsrc, char *buf, size_t len)
+{
+	u32 val;
+
+	if (dvfsrc->spm && !regmap_read(dvfsrc->spm, SPM_SW_FLAG_0, &val))
+		snprintf(buf, len, "%#010x", val);
+	else
+		strscpy(buf, "n/a", len);
+}
+
+/*
+ * Bring-up start for SoCs whose DVFSRC is set up by the firmware (BL31):
+ * INIT programs the DVFSRC tables and the SPM DVFS commands and leaves
+ * DVFSRC held, START releases it. Linux never writes the table registers,
+ * it only reads back and places a software floor vote before START, so
+ * that the level found at probe stays the minimum until it is dropped
+ * through the floor_opp attribute.
+ */
+static int mtk_dvfsrc_start_opt_in(struct mtk_dvfsrc *dvfsrc)
+{
+	struct device *dev = dvfsrc->dev;
+	u32 ctrl, hold, level, run_ctrl, run_hold, run_level, gear, top;
+	struct arm_smccc_res ares;
+	long init_ret, start_ret;
+	char flag[12];
+	int cur, floor, ret;
+
+	dvfsrc->spm = syscon_regmap_lookup_by_phandle_optional(dev->of_node, "mediatek,spm");
+	if (IS_ERR(dvfsrc->spm))
+		dvfsrc->spm = NULL;
+
+	if (!mt6878_start) {
+		dvfsrc_fmt_spm_flag(dvfsrc, flag, sizeof(flag));
+		dev_info(dev,
+			 "not started (mtk_dvfsrc.mt6878_start=0): ctrl %#010x hold %#x level %#x spm_sw_flag0 %s\n",
+			 dvfsrc_readl(dvfsrc, DVFSRC_BASIC_CONTROL),
+			 dvfsrc_readl(dvfsrc, DVFSRC_SW_FORCE_BW),
+			 dvfsrc_readl(dvfsrc, DVFSRC_LEVEL), flag);
+		return -ENODEV;
+	}
+
+	/* INIT before anything else touches DVFSRC */
+	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
+		      0, 0, 0, 0, 0, 0, &ares);
+	init_ret = (long)ares.a0;
+	if (init_ret) {
+		dvfsrc_fmt_spm_flag(dvfsrc, flag, sizeof(flag));
+		dev_info(dev,
+			 "INIT a0 %ld%s, left alone: ctrl %#010x hold %#x level %#x spm_sw_flag0 %s\n",
+			 init_ret,
+			 init_ret == MTK_SIP_DVFSRC_E_NOT_READY ?
+			 " (SPM firmware not ready)" : "",
+			 dvfsrc_readl(dvfsrc, DVFSRC_BASIC_CONTROL),
+			 dvfsrc_readl(dvfsrc, DVFSRC_SW_FORCE_BW),
+			 dvfsrc_readl(dvfsrc, DVFSRC_LEVEL), flag);
+		return -ENODEV;
+	}
+	dvfsrc->dram_type = ares.a1;
+
+	ret = mtk_dvfsrc_get_opps(dvfsrc);
+	if (ret)
+		return ret;
+
+	ctrl = dvfsrc_readl(dvfsrc, DVFSRC_BASIC_CONTROL);
+	hold = dvfsrc_readl(dvfsrc, DVFSRC_SW_FORCE_BW);
+	level = dvfsrc_readl(dvfsrc, DVFSRC_LEVEL);
+	dvfsrc_fmt_spm_flag(dvfsrc, flag, sizeof(flag));
+
+	/*
+	 * Floor vote, never below the level found now. A gear outside the
+	 * table counts as the highest OPP here, not as the lowest.
+	 */
+	top = dvfsrc->curr_opps->num_opp - 1;
+	gear = FIELD_GET(DVFSRC_V3_LEVEL_CURRENT_LEVEL, level);
+	cur = gear <= top ? top - gear : top;
+	floor = min_t(int, mt6878_floor, top);
+	if (floor < cur) {
+		if (mt6878_floor >= 0)
+			dev_warn(dev, "floor opp %d below current opp %d, using %d\n",
+				 mt6878_floor, cur, cur);
+		floor = cur;
+	}
+	dvfsrc_set_floor(dvfsrc, floor);
+
+	dev_set_drvdata(dev, dvfsrc);
+
+	ret = devm_of_platform_populate(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to populate child devices\n");
+
+	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
+		      0, 0, 0, 0, 0, 0, &ares);
+	start_ret = (long)ares.a0;
+	run_ctrl = dvfsrc_readl(dvfsrc, DVFSRC_BASIC_CONTROL);
+	run_hold = dvfsrc_readl(dvfsrc, DVFSRC_SW_FORCE_BW);
+	run_level = dvfsrc_readl(dvfsrc, DVFSRC_LEVEL);
+
+	dev_info(dev,
+		 "INIT a0 %ld dram type %d: ctrl %#010x hold %#x level %#x (opp %d) spm_sw_flag0 %s; floor opp %d (vcore %u ddr %u) sw_req %#x; START a0 %ld: ctrl %#010x hold %#x level %#x (opp %u)\n",
+		 init_ret, dvfsrc->dram_type, ctrl, hold, level, cur, flag,
+		 floor, dvfsrc->curr_opps->opps[floor].vcore_opp,
+		 dvfsrc->curr_opps->opps[floor].dram_opp,
+		 dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ), start_ret, run_ctrl,
+		 run_hold, run_level, dvfsrc->dvd->get_current_level(dvfsrc));
+
+	if (start_ret)
+		return dev_err_probe(dev, -EIO, "Cannot start DVFSRC: %ld\n", start_ret);
+
+	return devm_device_add_group(dev, &dvfsrc_floor_group);
+}
+
 static int mtk_dvfsrc_probe(struct platform_device *pdev)
 {
 	struct arm_smccc_res ares;
@@ -659,15 +937,22 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 
 	dvfsrc->dvd = of_device_get_match_data(&pdev->dev);
 	dvfsrc->dev = &pdev->dev;
+	dvfsrc->floor_opp = -1;
 
 	dvfsrc->regs = devm_platform_get_and_ioremap_resource(pdev, 0, NULL);
 	if (IS_ERR(dvfsrc->regs))
 		return PTR_ERR(dvfsrc->regs);
 
-	dvfsrc->clk = devm_clk_get_enabled(&pdev->dev, NULL);
+	if (dvfsrc->dvd->clk_optional)
+		dvfsrc->clk = devm_clk_get_optional_enabled(&pdev->dev, NULL);
+	else
+		dvfsrc->clk = devm_clk_get_enabled(&pdev->dev, NULL);
 	if (IS_ERR(dvfsrc->clk))
 		return dev_err_probe(&pdev->dev, PTR_ERR(dvfsrc->clk),
 				     "Couldn't get and enable DVFSRC clock\n");
+
+	if (dvfsrc->dvd->start_opt_in)
+		return mtk_dvfsrc_start_opt_in(dvfsrc);
 
 	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
 		      0, 0, 0, 0, 0, 0, &ares);
@@ -677,14 +962,10 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 	dvfsrc->dram_type = ares.a1;
 	dev_dbg(&pdev->dev, "DRAM Type: %d\n", dvfsrc->dram_type);
 
-	/* Newer versions of the DVFSRC MCU have pre-programmed gear tables */
-	if (dvfsrc->dvd->get_hw_opps) {
-		ret = dvfsrc->dvd->get_hw_opps(dvfsrc);
-		if (ret)
-			return ret;
-	} else {
-		dvfsrc->curr_opps = &dvfsrc->dvd->opps_desc[dvfsrc->dram_type];
-	}
+	ret = mtk_dvfsrc_get_opps(dvfsrc);
+	if (ret)
+		return ret;
+
 	platform_set_drvdata(pdev, dvfsrc);
 
 	ret = devm_of_platform_populate(&pdev->dev);
@@ -716,6 +997,60 @@ static const u32 dvfsrc_bw_max_constr_v2[DVFSRC_BW_MAX] = {
 	[DVFSRC_BW_AVG] = 65535,
 	[DVFSRC_BW_PEAK] = 65535,
 	[DVFSRC_BW_HRT] = 1023,
+};
+
+static const u32 dvfsrc_bw_max_constr_v3[DVFSRC_BW_MAX] = {
+	[DVFSRC_BW_AVG] = 1023,
+	[DVFSRC_BW_PEAK] = 1023,
+	[DVFSRC_BW_HRT] = 1023,
+};
+
+/* 19 OPPs over 4 Vcore and 7 DDR levels, the same for all DRAM types */
+static const struct dvfsrc_opp dvfsrc_opp_mt6878[] = {
+	{ 0, 0 }, { 1, 0 }, { 2, 0 }, { 3, 0 },
+	{ 0, 1 }, { 1, 1 }, { 2, 1 }, { 3, 1 },
+	{ 0, 2 }, { 1, 2 }, { 2, 2 }, { 3, 2 },
+	{ 1, 3 }, { 2, 3 }, { 3, 3 },
+	{ 2, 4 }, { 3, 4 },
+	{ 3, 5 },
+	{ 3, 6 },
+};
+
+static const struct dvfsrc_opp_desc dvfsrc_opp_mt6878_desc[] = {
+	[0] = {
+		.opps = dvfsrc_opp_mt6878,
+		.num_opp = ARRAY_SIZE(dvfsrc_opp_mt6878),
+	}
+};
+
+static const u8 mt6878_bw_units[] = {
+	[DVFSRC_BW_AVG] = 100,
+	[DVFSRC_BW_PEAK] = 100,
+	[DVFSRC_BW_HRT] = 30,
+};
+
+static const struct dvfsrc_soc_data mt6878_data = {
+	.opps_desc = dvfsrc_opp_mt6878_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6878_desc),
+	.regs = dvfsrc_mt6878_regs,
+	.bw_units = mt6878_bw_units,
+	.start_opt_in = true,
+	.clk_optional = true,
+	.calc_dram_bw = dvfsrc_calc_dram_bw_v4,
+	.get_target_level = dvfsrc_get_target_level_v3,
+	.get_current_level = dvfsrc_get_current_level_v3,
+	.get_vcore_level = dvfsrc_get_vcore_level_v2,
+	.get_vscp_level = dvfsrc_get_vscp_level_v2,
+	.set_dram_bw = dvfsrc_set_dram_bw_v1,
+	.set_dram_peak_bw = dvfsrc_set_dram_peak_bw_v1,
+	.set_dram_hrt_bw = dvfsrc_set_dram_hrt_bw_v1,
+	.set_opp_level = dvfsrc_set_opp_level_v3,
+	.set_vcore_level = dvfsrc_set_vcore_level_v2,
+	.set_vscp_level = dvfsrc_set_vscp_level_v2,
+	.wait_for_opp_level = dvfsrc_wait_for_opp_level_v2,
+	.wait_for_vcore_level = dvfsrc_wait_for_vcore_level_v1,
+	.bw_max_constraints = dvfsrc_bw_max_constr_v3,
+	.bw_min_constraints = dvfsrc_bw_min_constr_none,
 };
 
 static const struct dvfsrc_opp dvfsrc_opp_mt6893_lp4[] = {
@@ -856,6 +1191,7 @@ static const struct dvfsrc_soc_data mt8196_data = {
 };
 
 static const struct of_device_id mtk_dvfsrc_of_match[] = {
+	{ .compatible = "mediatek,mt6878-dvfsrc", .data = &mt6878_data },
 	{ .compatible = "mediatek,mt6893-dvfsrc", .data = &mt6893_data },
 	{ .compatible = "mediatek,mt8183-dvfsrc", .data = &mt8183_data },
 	{ .compatible = "mediatek,mt8195-dvfsrc", .data = &mt8195_data },
