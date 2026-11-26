@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6878-apu-rpc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 APU power controller (RPC)
+
+maintainers:
+  - serlk <22211586+Serlk@users.noreply.github.com>
+
+description:
+  The power controller of the APU (AI processing unit) of the MT6878. It
+  wakes the APU and puts it back to sleep, on requests from the trusted
+  firmware and from the APU RISC-V core. It is always accessible; the rest
+  of the APU is not while it sleeps. The SPM sleep program hands the APU a
+  request in its SPM2APU_CON register and waits for the APU to answer.
+  Optionally the node also describes the mailbox of the APU RISC-V core,
+  its interrupt, the normal bank of the APU IOMMU (M4U) that the core's
+  buffers go through, the memory for the buffers and the M4U tables and
+  the memory for the core's log buffer, used to boot the core and to answer its deep idle requests, and the
+  interrupt lines of the core's second mailbox, its watchdog, the CE
+  exception and the five M4U banks.
+
+properties:
+  compatible:
+    const: mediatek,mt6878-apu-rpc
+
+  reg:
+    minItems: 1
+    items:
+      - description: power controller (RPC)
+      - description: APU RISC-V mailbox
+      - description:
+          APU IOMMU (M4U) normal bank. Only this bank; the protected and
+          secure banks that follow it are not described.
+
+  reg-names:
+    minItems: 1
+    items:
+      - const: rpc
+      - const: mbox
+      - const: m4u
+
+  interrupts:
+    minItems: 1
+    items:
+      - description: APU RISC-V mailbox 0, RISC-V to AP messages
+      - description: APU RISC-V mailbox 1
+      - description: APU RISC-V watchdog
+      - description: APU CE exception
+      - description: APU M4U bank 0 (normal bank)
+      - description: APU M4U bank 1 (protected bank)
+      - description: APU M4U bank 2 (protected bank)
+      - description: APU M4U bank 3 (protected bank)
+      - description: APU M4U bank 4 (secure bank)
+
+  interrupt-names:
+    minItems: 1
+    items:
+      - const: mbox0
+      - const: mbox1
+      - const: wdt
+      - const: ce-exp
+      - const: m4u0
+      - const: m4u1
+      - const: m4u2
+      - const: m4u3
+      - const: m4u4
+
+  memory-region:
+    minItems: 1
+    items:
+      - description:
+          A shared-dma-pool below 4 GiB for the RISC-V config buffer and
+          the message share buffer, one page each, and for the M4U
+          tables, a 64 KiB level-1 table, 64 KiB aligned, a 1 KiB level-2
+          table and a 512 byte fault redirect buffer. The M4U maps the
+          buffers at IOVA = physical address.
+      - description:
+          A no-map region of 1 MiB, 1 MiB aligned and below 4 GiB, for the
+          log buffer of the RISC-V core. The M4U maps it whole, with one
+          1 MiB section at IOVA = physical address, so nothing else may
+          share its 1 MiB.
+
+  mediatek,spm:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The SCPSYS syscon that holds the SPM registers, SPM2APU_CON among
+      them.
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    system-controller@190f0000 {
+        compatible = "mediatek,mt6878-apu-rpc";
+        reg = <0x190f0000 0x1000>, <0x190e1000 0x1000>,
+              <0x19010000 0x1000>;
+        reg-names = "rpc", "mbox", "m4u";
+        interrupts = <GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 566 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 596 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 597 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 598 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 599 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 600 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 601 IRQ_TYPE_LEVEL_HIGH>;
+        interrupt-names = "mbox0", "mbox1", "wdt", "ce-exp",
+                          "m4u0", "m4u1", "m4u2", "m4u3", "m4u4";
+        memory-region = <&apu_rv_mem>, <&apu_log_mem>;
+        mediatek,spm = <&scpsys>;
+    };
