@@ -34,6 +34,8 @@
 #define MT6878_CG0_GAMMA0			13
 #define MT6878_CG0_POSTMASK0			14
 #define MT6878_CG0_DITHER0			15
+/* the last write of the DISP_VA program goes to DISP_WDMA1 */
+#define MT6878_CG0_DISP_WDMA1			26
 #define MT6878_CG0_APB_BUS			27
 /* the "apb" clock of SMI larb0 in the MediaTek device tree */
 #define MT6878_CG0_SMI_COMMON			31
@@ -142,6 +144,9 @@ static const u16 mt6878_keep_dither[] = {
  * SMI larb0 (OVL ports): CMD_THRT_CON, SW_FLAG, DISABLE_ULTRA, the
  * outstanding limits and the non-secure (MMU enable) control of its seven
  * ports, which the MediaTek SMI driver programs on every larb power up.
+ * With the larb0 node enabled (the display behind the M4U) mtk-smi does
+ * that itself, MMU_EN of the OVL ports included, and the boot loader's
+ * values (MMU off) must not be written back over it.
  */
 static const u16 mt6878_keep_larb0[] = {
 	0x024, 0x040, 0x070,
@@ -177,6 +182,11 @@ static const u16 mt6878_keep_smi_ssc[] = {
 	0x444,					/* DUMMY */
 };
 
+/* the extended layer enables of an OVL */
+#define MT6878_OVL_DATAPATH_EXT_CON		0x324
+/* the round corner pattern POSTMASK reads, bits 31:0 of its address */
+#define MT6878_POSTMASK_MEM_ADDR		0x100
+
 #define MT6878_KEEP(_name, _off, _cg, _regs)		\
 	.name = _name, .offset = _off, .cg_bit = _cg,	\
 	.regs = _regs, .num_regs = ARRAY_SIZE(_regs)
@@ -187,11 +197,14 @@ static const struct mtk_mmsys_keep_block mt6878_keep_blocks[] = {
 	  .owner_compat = "mediatek,mt6878-smi-common" },
 	{ MT6878_KEEP("smi_disp_ssc0", MT6878_SMI_DISP_SSC0_OFF, -1, mt6878_keep_smi_ssc) },
 	{ MT6878_KEEP("smi_disp_ssc1", MT6878_SMI_DISP_SSC1_OFF, -1, mt6878_keep_smi_ssc) },
-	{ MT6878_KEEP("larb0", 0x1e000, MT6878_CG0_SMI_COMMON, mt6878_keep_larb0) },
+	{ MT6878_KEEP("larb0", 0x1e000, MT6878_CG0_SMI_COMMON, mt6878_keep_larb0),
+	  .owner_compat = "mediatek,mt6878-smi-larb" },
 	{ MT6878_KEEP("ovl1_2l", 0x03000, MT6878_CG0_OVL1_2L, mt6878_keep_ovl_2l),
-	  .skip_reg = 0x02c, .skip_mask = GENMASK(3, 0) },
+	  .skip_reg = 0x02c, .skip_mask = GENMASK(3, 0), .layers = true,
+	  .ext_layer_reg = MT6878_OVL_DATAPATH_EXT_CON },
 	{ MT6878_KEEP("ovl2_2l", 0x04000, MT6878_CG0_OVL2_2L, mt6878_keep_ovl_2l),
-	  .skip_reg = 0x02c, .skip_mask = GENMASK(3, 0) },
+	  .skip_reg = 0x02c, .skip_mask = GENMASK(3, 0), .layers = true,
+	  .ext_layer_reg = MT6878_OVL_DATAPATH_EXT_CON },
 	{ MT6878_KEEP("rsz0", 0x08000, MT6878_CG0_RSZ0, mt6878_keep_rsz),
 	  .skip_reg = 0x000, .skip_mask = BIT(16) },
 	{ MT6878_KEEP("tdshp0", 0x09000, MT6878_CG0_TDSHP0, mt6878_keep_tdshp),
@@ -209,7 +222,8 @@ static const struct mtk_mmsys_keep_block mt6878_keep_blocks[] = {
 	{ MT6878_KEEP("gamma0", 0x0f000, MT6878_CG0_GAMMA0, mt6878_keep_gamma),
 	  .relay_reg = 0x020, .relay_mask = BIT(0) },
 	{ MT6878_KEEP("postmask0", 0x10000, MT6878_CG0_POSTMASK0, mt6878_keep_postmask),
-	  .relay_reg = 0x020, .relay_mask = BIT(0) },
+	  .relay_reg = 0x020, .relay_mask = BIT(0),
+	  .dma_reg = MT6878_POSTMASK_MEM_ADDR },
 	{ MT6878_KEEP("dither0", 0x11000, MT6878_CG0_DITHER0, mt6878_keep_dither),
 	  .relay_reg = 0x020, .relay_mask = BIT(0) },
 };
@@ -236,6 +250,15 @@ static const struct mtk_mmsys_reg_range mt6878_cfg_ranges[] = {
 #define MT6878_GCE_TOKEN_DISP_VA_END		693
 
 /*
+ * DIS0_PWR_CON of the SPM: the firmware starts its DISP_VA program only
+ * with bits 31:30 (the power acks) set; the display larbs whose
+ * SMI_LARB_SEC_CON the program writes.
+ */
+#define MT6878_SPM_DIS0_PWR_CON			0x1c001e70
+#define MT6878_LARB0_BASE			0x1401e000
+#define MT6878_LARB1_BASE			0x1401f000
+
+/*
  * "default-tokens" of the factory GCE-D node: set to 1 by the MediaTek GCE
  * driver at every GCE power up (cmdq_init_cpu()); among them the prebuilt
  * lock tokens of mtk-cmdq-ext.h (682 MDP, 685 MML, 688 VFMT, 691 DISP).
@@ -259,6 +282,10 @@ static const struct mtk_mmsys_boot_path mt6878_boot_path = {
 	.disp_va_end = MT6878_GCE_TOKEN_DISP_VA_END,
 	.gce_tokens = mt6878_gce_tokens,
 	.num_gce_tokens = ARRAY_SIZE(mt6878_gce_tokens),
+	.spm_disp_pwr_con = MT6878_SPM_DIS0_PWR_CON,
+	.larb_base = { MT6878_LARB0_BASE, MT6878_LARB1_BASE },
+	.larb_cg_bit = MT6878_CG0_SMI_COMMON,
+	.va_cg_bit = MT6878_CG0_DISP_WDMA1,
 };
 
 #endif /* __SOC_MEDIATEK_MT6878_MMSYS_H */

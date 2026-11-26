@@ -116,7 +116,16 @@ struct mtk_mmsys_routes {
  * @skip_reg: Register with bits that are never written back
  * @skip_mask: Those bits (layer enables, reset requests), 0 for none
  * @owner_compat: Compatible of a driver that programs the block itself; the
- *                block is not kept when such a node is enabled
+ *                block is not kept when an enabled node with it has its
+ *                registers at the address of the block
+ * @layers: @skip_mask are the layer enables of an OVL; switched off before
+ *          the DISP_VA program, which turns translation on for its port
+ * @ext_layer_reg: With @layers, the register of the OVL's extended layer
+ *                 enables, cleared with them (0: none)
+ * @dma_reg: Address register of a memory read of the block (a pattern):
+ *           with the block enabled (bit 0 of +0x000), not in relay mode and
+ *           a non-zero address, the block reads memory, and it is set to
+ *           relay before the DISP_VA program (0: none)
  */
 struct mtk_mmsys_keep_block {
 	const char *name;
@@ -129,6 +138,9 @@ struct mtk_mmsys_keep_block {
 	u16 skip_reg;
 	u32 skip_mask;
 	const char *owner_compat;
+	bool layers;
+	u16 ext_layer_reg;
+	u16 dma_reg;
 };
 
 /**
@@ -164,6 +176,15 @@ struct mtk_mmsys_reg_range {
  * @gce_tokens: GCE software tokens the MediaTek GCE driver sets to 1 at
  *              every GCE power up ("default-tokens" of its DT node)
  * @num_gce_tokens: Number of entries in @gce_tokens
+ * @spm_disp_pwr_con: Physical address of the DISP power control register of
+ *                    the SPM, whose power acks the secure firmware checks
+ *                    before the DISP_VA program (0: none)
+ * @larb_base: Physical addresses of the display SMI larbs, for the
+ *             diagnostics of the DISP_VA chain (0: none)
+ * @larb_cg_bit: Bit of the larb clock in the first clock gate register
+ * @va_cg_bit: Bit in the first clock gate register of the engine the
+ *             DISP_VA program writes after its end token, opened for the
+ *             program when gated (-1: none)
  *
  * Some boot loaders program a display path that is longer than the one the
  * DRM driver drives (engines the driver does not support yet, left in the
@@ -184,6 +205,10 @@ struct mtk_mmsys_boot_path {
 	u16 disp_va_end;
 	const u16 *gce_tokens;
 	u8 num_gce_tokens;
+	u32 spm_disp_pwr_con;
+	u32 larb_base[2];
+	s8 larb_cg_bit;
+	s8 va_cg_bit;
 };
 
 /**
