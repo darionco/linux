@@ -90,6 +90,18 @@ static int mtk_plane_atomic_async_check(struct drm_plane *plane,
 	if (plane != new_plane_state->crtc->cursor)
 		return -EINVAL;
 
+	/*
+	 * Command mode output: an asynchronous update writes the layer
+	 * registers outside of a commit (no shadow registers on MT6878) and
+	 * sends a frame of its own, in the middle of the compositor's frame
+	 * pacing. Refused, the update becomes an ordinary atomic commit that
+	 * waits for the frame in flight and is shown with the next TE.
+	 * mediatek_drm.cmd_async_cursor=1 restores the asynchronous path.
+	 */
+	if (!mtk_drm_cmd_async_cursor &&
+	    mtk_crtc_is_cmd_mode(new_plane_state->crtc))
+		return -EINVAL;
+
 	if (!plane->state)
 		return -EINVAL;
 

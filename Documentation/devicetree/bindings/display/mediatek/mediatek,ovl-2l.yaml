@@ -29,6 +29,22 @@ properties:
               - mediatek,mt8186-disp-ovl-2l
           - const: mediatek,mt8192-disp-ovl-2l
 
+  mediatek,ovl-34bit-address:
+    $ref: /schemas/types.yaml#/definitions/flag
+    description:
+      For an OVL with ADDR_MSB and no IOMMU, use a 34-bit DMA mask and
+      take the buffers allocated by mediatek-drm from the memory-region
+      pool. Without an IOMMU the OVL fetches from physical addresses; the
+      platform default 32-bit DMA mask would bounce every buffer above
+      4 GiB through swiotlb.
+
+  memory-region:
+    maxItems: 1
+    description:
+      DMA pool for the scanout buffers of mediatek-drm (fbdev, dumb
+      buffers) when mediatek,ovl-34bit-address is set. Imported buffers
+      are not affected.
+
   reg:
     maxItems: 1
 
