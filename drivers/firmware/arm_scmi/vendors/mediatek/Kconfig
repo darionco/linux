@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+menu "ARM SCMI MediaTek Vendor Protocols"
+
+config MTK_SCMI_TINYSYS_EXT
+	tristate "MediaTek SCMI tinysys protocol (0x80)"
+	depends on ARM_SCMI_PROTOCOL || (COMPILE_TEST && OF)
+	help
+	  The vendor protocol of the MediaTek SSPM firmware (the power
+	  management microcontroller of the MT6878 and others): a generic
+	  set/get addressed by a feature id, used by the platform service
+	  (mtk-sspm), QoS, CM manager and other clients of the downstream
+	  kernel.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called mtk-tinysys.
+endmenu
