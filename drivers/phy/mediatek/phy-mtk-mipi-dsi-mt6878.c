@@ -14,8 +14,11 @@
  * The boot loader of MT6878 phones brings the display up and leaves the
  * PLL running at the rate of the panel. By default the PLL is taken over
  * as it is: it is neither reprogrammed nor switched off, and the rate it
- * runs at is reported to the DSI controller. The lane routing and the
- * output drive strength are never changed by this driver.
+ * runs at is reported to the DSI controller. A PLL found off, as after a
+ * system sleep with vcore off, is programmed for the requested rate. The
+ * output drive strength is never changed by this driver; the clock lane
+ * mode and the LP receive lane selects are written at every power on, as
+ * a system sleep with vcore off resets them.
  *
  * Copyright (c) 2026 serlk <22211586+Serlk@users.noreply.github.com>
  */
@@ -41,8 +44,30 @@
 #define RG_DSI_PLL_FBSEL		BIT(13)
 #define RG_DSI_PLL_DIV3_EN		BIT(28)
 #define MIPITX_PLL_CON4		0x003c
+#define MIPITX_PHY_SEL0		0x0040
+#define RG_MIPI_TX_LPRX0_LN_SEL		GENMASK(6, 4)
+#define RG_MIPI_TX_LPRX1_LN_SEL		GENMASK(10, 8)
 #define MIPITX_SW_CTRL_CON4	0x0050
 #define MIPITX_SW_ANA_CK_EN		BIT(0)
+/*
+ * One block of 0x100 per physical lane (D2 0x100, D0 0x200, CK 0x300,
+ * D1 0x400, D3 0x500); CKMODE_EN at block +0x20 makes that lane's driver
+ * output the HS clock. Without lane swap only the CK block has it set.
+ */
+#define MIPITX_CK_CKMODE_EN	0x0320
+#define RG_DSI_CK_CKMODE_EN		BIT(0)
+/*
+ * HS termination impedance codes in each lane block (D2, D0, CK, D1, D3
+ * and the second clock lane CK1 at 0x700): RT_CODE P / N at +0x00 / +0x08,
+ * RT_DEM_CODE P / N at +0xc4 / +0xc8
+ */
+static const u16 mt6878_rt_blocks[] = { 0x100, 0x200, 0x300, 0x400, 0x500, 0x700 };
+static const u8 mt6878_rt_words[] = { 0x00, 0x08, 0xc4, 0xc8 };
+#define MT6878_RT_CODES	(ARRAY_SIZE(mt6878_rt_blocks) * ARRAY_SIZE(mt6878_rt_words))
+
+/* the LP receivers on the D0 and D1 lane blocks */
+#define LPRX0_LN_SEL_D0		0
+#define LPRX1_LN_SEL_D1		5
 
 /* LANE_CON values of the vendor power up and down sequences */
 #define LANE_CON_BG_CORE_ON	0x3fff0180
@@ -57,15 +82,39 @@
 
 /*
  * Off by default: the boot loader leaves the PLL running for the panel. A
- * PHY node with mediatek,dsi-pll-reprogram lets the driver program the PLL
- * for the rate the DSI controller asks for, whenever it differs from the
- * running one or the PLL is off.
+ * PHY node with mediatek,dsi-pll-reprogram lets the driver program a
+ * running PLL for the rate the DSI controller asks for whenever it differs
+ * from the running one.
  */
 static bool mtk_mipi_tx_pll_reprogram(struct mtk_mipi_tx *mipi_tx)
 {
 	return of_property_read_bool(mipi_tx->dev->of_node,
 				     "mediatek,dsi-pll-reprogram");
 }
+
+/*
+ * On by default: a PLL found off at prepare is programmed for the requested
+ * rate the mediatek,dsi-pll-reprogram property claims. After a system sleep
+ * with vcore
+ * off the PLL is off at resume; failing the prepare then fails the DSI PHY
+ * power on, the display resume blocks and the tasks are never thawed.
+ * 0 restores the old behaviour (prepare fails with -ENODEV unless
+ * mediatek,dsi-pll-reprogram is set).
+ */
+/*
+ * Off by default (not needed for the picture): write the lane impedance
+ * codes found at the first power on back at every power on, after the
+ * PLL. A sleep with vcore off changed one LSB of the D2 code.
+ */
+static bool mt6878_rt_code_restore;
+module_param(mt6878_rt_code_restore, bool, 0644);
+MODULE_PARM_DESC(mt6878_rt_code_restore,
+		 "MT6878: write the lane impedance codes of the first power on back at every power on, after the PLL (default 0)");
+
+static bool mt6878_pll_program_off = true;
+module_param(mt6878_pll_program_off, bool, 0444);
+MODULE_PARM_DESC(mt6878_pll_program_off,
+		 "MT6878: program the DSI PLL when it is found off, even without mediatek,dsi-pll-reprogram (default 1)");
 
 static bool mtk_mipi_tx_pll_running(struct mtk_mipi_tx *mipi_tx)
 {
@@ -186,9 +235,13 @@ static int mtk_mipi_tx_pll_prepare(struct clk_hw *hw)
 
 		mtk_mipi_tx_pll_power_down(mipi_tx);
 	} else if (!mtk_mipi_tx_pll_reprogram(mipi_tx)) {
-		dev_err(mipi_tx->dev,
-			"PLL is off and reprogramming is disabled (mediatek,dsi-pll-reprogram)\n");
-		return -ENODEV;
+		if (!mt6878_pll_program_off) {
+			dev_err(mipi_tx->dev,
+				"PLL is off and reprogramming is disabled (mediatek,dsi-pll-reprogram)\n");
+			return -ENODEV;
+		}
+		dev_info_once(mipi_tx->dev,
+			      "PLL found off, programming it (mediatek,dsi-pll-reprogram not set)\n");
 	}
 
 	mipi_tx->pll_from_boot = false;
@@ -239,11 +292,67 @@ static const struct clk_ops mtk_mipi_tx_pll_ops = {
 };
 
 /*
- * The lanes are under the control of the DSI controller, with the routing
- * and drive strength the boot loader set up: nothing to switch here.
+ * Every power on, before the PLL is checked or programmed (also when it is
+ * found running): the clock lane mode of the CK lane block and the LP
+ * receive lane selects. A system sleep with vcore off clears CKMODE_EN
+ * while the rest of the block keeps its values; the clock lane then acts
+ * as a data lane, the panel gets no HS clock, and every HS frame is lost
+ * while LP commands still work.
+ */
+static void mtk_mipi_tx_lane_config(struct phy *phy)
+{
+	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(phy);
+	void __iomem *base = mipi_tx->regs;
+	u32 ck = readl(base + MIPITX_CK_CKMODE_EN);
+	u32 sel = readl(base + MIPITX_PHY_SEL0);
+	unsigned int i, j, n = 0;
+
+	/* the first power on comes before any sleep: the boot loader's codes */
+	if (!mipi_tx->rt_code_boot) {
+		mipi_tx->rt_code_boot = devm_kcalloc(mipi_tx->dev, MT6878_RT_CODES,
+						     sizeof(u32), GFP_KERNEL);
+		for (i = 0; mipi_tx->rt_code_boot && i < ARRAY_SIZE(mt6878_rt_blocks); i++)
+			for (j = 0; j < ARRAY_SIZE(mt6878_rt_words); j++)
+				mipi_tx->rt_code_boot[n++] =
+					readl(base + mt6878_rt_blocks[i] + mt6878_rt_words[j]);
+	}
+
+	mtk_phy_set_bits(base + MIPITX_CK_CKMODE_EN, RG_DSI_CK_CKMODE_EN);
+	mtk_phy_update_field(base + MIPITX_PHY_SEL0, RG_MIPI_TX_LPRX0_LN_SEL,
+			     LPRX0_LN_SEL_D0);
+	mtk_phy_update_field(base + MIPITX_PHY_SEL0, RG_MIPI_TX_LPRX1_LN_SEL,
+			     LPRX1_LN_SEL_D1);
+
+	dev_dbg(mipi_tx->dev, "lane config: CK_CKMODE_EN %08x -> %08x, PHY_SEL0 %08x -> %08x\n",
+		ck, readl(base + MIPITX_CK_CKMODE_EN), sel,
+		readl(base + MIPITX_PHY_SEL0));
+}
+
+/*
+ * The lanes are under the control of the DSI controller, with the drive
+ * strength the boot loader set up: nothing to switch here.
  */
 static void mtk_mipi_tx_power_on_signal(struct phy *phy)
 {
+	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(phy);
+	void __iomem *base = mipi_tx->regs;
+	unsigned int i, j, n = 0, changed = 0;
+	void __iomem *reg;
+
+	/* after the PLL, see mt6878_rt_code_restore */
+	if (!READ_ONCE(mt6878_rt_code_restore) || !mipi_tx->rt_code_boot)
+		return;
+	for (i = 0; i < ARRAY_SIZE(mt6878_rt_blocks); i++) {
+		for (j = 0; j < ARRAY_SIZE(mt6878_rt_words); j++, n++) {
+			reg = base + mt6878_rt_blocks[i] + mt6878_rt_words[j];
+			if (readl(reg) == mipi_tx->rt_code_boot[n])
+				continue;
+			writel(mipi_tx->rt_code_boot[n], reg);
+			changed++;
+		}
+	}
+	dev_dbg(mipi_tx->dev, "impedance codes: %u of %zu written back\n",
+		changed, MT6878_RT_CODES);
 }
 
 static void mtk_mipi_tx_power_off_signal(struct phy *phy)
@@ -252,6 +361,7 @@ static void mtk_mipi_tx_power_off_signal(struct phy *phy)
 
 const struct mtk_mipitx_data mt6878_mipitx_data = {
 	.mipi_tx_clk_ops = &mtk_mipi_tx_pll_ops,
+	.mipi_tx_lane_config = mtk_mipi_tx_lane_config,
 	.mipi_tx_enable_signal = mtk_mipi_tx_power_on_signal,
 	.mipi_tx_disable_signal = mtk_mipi_tx_power_off_signal,
 };

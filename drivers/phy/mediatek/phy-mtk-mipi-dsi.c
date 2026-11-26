@@ -35,6 +35,9 @@ static int mtk_mipi_tx_power_on(struct phy *phy)
 	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(phy);
 	int ret;
 
+	if (mipi_tx->driver_data->mipi_tx_lane_config)
+		mipi_tx->driver_data->mipi_tx_lane_config(phy);
+
 	/* Power up core and enable PLL */
 	ret = clk_prepare_enable(mipi_tx->pll_hw.clk);
 	if (ret < 0)
