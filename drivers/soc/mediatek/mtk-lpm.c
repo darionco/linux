@@ -10,7 +10,9 @@
  * The kernel has to tell TF-A a few things for that to work the way the
  * downstream kernel does:
  *
- *  - which CPU is entering suspend (SUSPEND_SRC) around each s2idle entry,
+ *  - which CPUs are suspending (SUSPEND_SRC): TF-A takes its system-suspend
+ *    program only when every CPU is marked or powered down, so the driver
+ *    marks all of them for the time of the sleep (suspend_src_all),
  *  - that the platform is ready for the CPU power states (VALIDATE_PWR_STATE),
  *  - the SPM interrupt TF-A sets pending on wake-up so that the wake-up is
  *    seen by the kernel (SET_PENDING_IRQ_INIT),
@@ -19,9 +21,17 @@
  *  - the resource requests and constraints to enable (DOE_RESOURCE_CTRL,
  *    DOE_RC).
  *
+ * The SPM releases 26 MHz and vcore only once nothing it watches runs:
+ * with clk_ignore_unused on the command line, the clocks and PLLs the boot
+ * loader left on would. For the sleep only, the driver gates the unused
+ * always-on gates (sleep_gate_unused), unprepares the unused PLLs
+ * (sleep_gate_pll) and switches UNIVPLL and MMPLL, which the clock driver
+ * keeps running for good, off in hardware (sleep_pll_off); it refuses the
+ * suspend while one of those stays on, as a sleep past APSRC then hangs.
+ *
  * After every wake-up the SPM backup registers say what woke the system
- * and how deep it went; they are printed and kept in sysfs for the
- * user space sleep policy.
+ * and how deep it went, and lpm-sysram which of TF-A's programs ran; they
+ * are printed and kept in sysfs for the user space sleep policy.
  *
  * The SiP interface (function 0x507, the 0xDA000000 user ids and their
  * actions) and the SPM register layout are those of MediaTek's GPL-2.0
@@ -37,6 +47,7 @@
 #include <linux/clk-provider.h>
 #include <linux/bitops.h>
 #include <linux/cpuidle.h>
+#include <linux/ctype.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/irq.h>
@@ -111,14 +122,17 @@ MODULE_PARM_DESC(validate, "With runtime=0: send the platform-ready word at the 
  * and the SPM's cg_check keeps 26M for the infra/peri gates among them.
  * sleep_gate_unused: comma separated clock name prefixes whose unused gates
  * are gated from the end of the device suspend to the start of the resume
- * (clk_sleep_gate_unused()); empty (default): nothing. Pick always-on
- * providers only (infracfg_ao "ifrao_", pericfg_ao "peraop_"): their gate
- * state is read. sleep_gate_exclude: name prefixes never touched.
+ * (clk_sleep_gate_unused()); empty: nothing. Pick always-on providers
+ * only (infracfg_ao "ifrao_", pericfg_ao "peraop_"): their gate state is
+ * read. The default closes the unused infra DMA gates and every unused
+ * PERI gate (UARTs, SPI, PWM, MSDC left on by the boot loader), which
+ * otherwise hold the SPM's PERI request through the sleep.
+ * sleep_gate_exclude: name prefixes never touched.
  */
-static char *sleep_gate_unused = "";
+static char *sleep_gate_unused = "ifrao_dma,ifrao_cq_dma,peraop_";
 module_param(sleep_gate_unused, charp, 0644);
 MODULE_PARM_DESC(sleep_gate_unused,
-		 "Clock name prefixes whose unused gates are closed for the sleep, e.g. ifrao_,peraop_ (default empty: none)");
+		 "Clock name prefixes whose unused gates are closed for the sleep (default ifrao_dma,ifrao_cq_dma,peraop_; empty: none)");
 
 /*
  * The SPM's own hardware request sources besides the subsystem lines:
@@ -176,6 +190,75 @@ static char *sleep_gate_exclude = "";
 module_param(sleep_gate_exclude, charp, 0644);
 MODULE_PARM_DESC(sleep_gate_exclude,
 		 "Clock name prefixes sleep_gate_unused leaves alone (default empty)");
+
+/*
+ * TF-A takes its system-suspend program (state 0x80ff: 26 MHz released,
+ * the suspend power-control table) for the last CPU only when that CPU's
+ * own word has the suspend-source bit and every one of the eight per-CPU
+ * words has the suspend-source bit or the "powered down" bit; otherwise it
+ * runs the MCUSYS-off idle program with a constraint, which keeps 26 MHz.
+ * The cpuidle hook below marks only the CPUs of the one cpuidle driver it
+ * finds (cpuidle-psci has one per CPU), so with it alone every sleep took
+ * the idle program. suspend_src_all=1 sets the bit for all eight CPUs as
+ * the last step before the sleep and clears it for all at the wake-up; 0
+ * leaves only the hook, for comparison (safe: 26 MHz is kept). The
+ * system-suspend program goes past APSRC, so the default comes together
+ * with the PLL defaults below.
+ */
+static bool suspend_src_all = true;
+module_param(suspend_src_all, bool, 0644);
+MODULE_PARM_DESC(suspend_src_all,
+		 "Suspend source for all eight CPUs for the time of the sleep, so that TF-A takes its system-suspend program (default: yes)");
+
+/*
+ * sleep_gate_pll: comma separated name prefixes of prepare-only clocks
+ * (PLLs) to unprepare for the sleep when no clock below them is prepared:
+ * what clk_disable_unused() would have unprepared, restricted to the
+ * prefixes (clk_sleep_unprepare_unused()). Prepared again at the wake-up,
+ * before the gates of sleep_gate_unused reopen. A PLL the boot loader left
+ * running counts against 26 MHz off in TF-A's PLL-on word (MSDCPLL,
+ * UFSPLL) even with nothing below it. Critical clocks are never touched.
+ * Empty: nothing.
+ */
+static char *sleep_gate_pll = "msdcpll,ufspll,apll1,apll2";
+module_param(sleep_gate_pll, charp, 0644);
+MODULE_PARM_DESC(sleep_gate_pll,
+		 "PLL name prefixes unprepared for the sleep when unused (default msdcpll,ufspll,apll1,apll2; empty: none)");
+
+/*
+ * sleep_pll_off: UNIVPLL and MMPLL (comma separated "univpll", "mmpll";
+ * other names are ignored, MAINPLL, the ARMPLLs and CCIPLL are never
+ * released) to switch off in hardware for the sleep. Past APSRC the SPM
+ * program stops right after its system-PLL step while either of them runs,
+ * and the clock driver keeps both running for good (PLL_AO), so the unused
+ * pass above never covers them. Each is switched off through its own
+ * .unprepare (reset-bar cleared, then the enable; through the PLL hardware
+ * voter when the clock driver uses it) without changing the clock
+ * framework's counts (clk_sleep_hw_off()), when no clock below it is still
+ * enabled or sleep_pll_force=1, and switched on first thing at the wake-up
+ * (enable, 20 us, reset-bar). PLL_EN is read back: a bit still set while
+ * the AP had no vote for it in the voter (direct switching) means another
+ * master's vote keeps the PLL running, and it gets its reset-bar back at
+ * once; with the AP's vote dropped and another master voting, it simply
+ * stays on. Either way, with sleep_pll_abort=1 (default) the suspend is
+ * then refused with -EBUSY: a sleep past APSRC with one of them running
+ * hangs the SPM until its watchdog resets the SoC. Empty: nothing; do not
+ * combine that with suspend_src_all=1, for the same reason.
+ */
+static char *sleep_pll_off = "univpll,mmpll";
+module_param(sleep_pll_off, charp, 0644);
+MODULE_PARM_DESC(sleep_pll_off,
+		 "PLLs switched off in hardware for the sleep (default univpll,mmpll; empty: none, unsafe with suspend_src_all=1)");
+
+static bool sleep_pll_force;
+module_param(sleep_pll_force, bool, 0644);
+MODULE_PARM_DESC(sleep_pll_force,
+		 "sleep_pll_off also while a clock below the PLL is enabled (default: no)");
+
+static bool sleep_pll_abort = true;
+module_param(sleep_pll_abort, bool, 0644);
+MODULE_PARM_DESC(sleep_pll_abort,
+		 "Refuse the suspend (-EBUSY) while a PLL of sleep_pll_off stays on (default: yes)");
 
 #define MTK_SIP_LPM_CONTROL	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, \
 						   ARM_SMCCC_SMC_64, \
@@ -307,6 +390,50 @@ MODULE_PARM_DESC(sleep_gate_exclude,
 #define  LPM_ENTRY_STATE(v)	(((v) >> 12) & 0xffff)
 #define  LPM_ENTRY_RC(v)	((v) & 0xfff)
 #define LPM_STATE_SUSPEND	0x80ff
+
+/* TF-A keeps one suspend-source word per CPU; a3 of SUSPEND_SRC = CPU index */
+#define MTK_LPM_NUM_CPUS	8
+
+/*
+ * APMIXED (always on, read only here): one enable bit per PLL in PLL_EN
+ * (ARMPLL_LL 9, ARMPLL_BL 8, CCIPLL 7, MAINPLL 6, UNIVPLL 5, MSDCPLL 4,
+ * MMPLL 3, UFSPLL 2, APLL1 1, APLL2 0) and a reset-bar for MAINPLL (2),
+ * UNIVPLL (1) and MMPLL (0) in PLL_RSTB. TF-A's PLL-on word also counts
+ * bit 0 of CON0, which nothing writes on this SoC; it is only reported.
+ * With every PLL the sleep does not need off, PLL_EN reads 0x3c0 (the
+ * ARMPLLs, CCIPLL and MAINPLL) at the entry.
+ */
+#define MT6878_APMIXED_BASE	0x1000c000
+#define APMIXED_PLL_EN		0x070
+#define APMIXED_PLL_RSTB	0x080
+#define APMIXED_UNIVPLL_CON0	0x314
+#define APMIXED_MMPLL_CON0	0x324
+#define APMIXED_MSDCPLL_CON0	0x35c
+#define APMIXED_UFSPLL_CON0	0x36c
+#define  APMIXED_CON0_EN	BIT(0)
+#define MTK_LPM_PLL_EN_SLEEP	0x3c0
+
+/*
+ * The PLL hardware voter (always on, read only here): the AP's enable votes
+ * (same bits as PLL_EN), its reset-bar votes (same bits as PLL_RSTB), and
+ * the voter's done words. The voter's result is the APMIXED enable bit: a
+ * PLL another master votes for reads 1 in PLL_EN.
+ */
+#define MT6878_HWV_BASE		0x10320000
+#define MT6878_HWV_SIZE		0x2000
+#define HWV_PLL_EN_VOTE		0x038
+#define HWV_PLL_RSTB_VOTE	0x040
+#define HWV_PLL_EN_DONE		0x1c1c
+#define HWV_PLL_RSTB_DONE	0x1c20
+
+/* the PLLs sleep_pll_off may switch off */
+static const struct mtk_lpm_pll {
+	const char *name;
+	u8 en_bit, rstb_bit;
+} mtk_lpm_sleep_plls[] = {
+	{ "univpll", 5, 1 },
+	{ "mmpll", 3, 0 },
+};
 
 #define SPM_TICKS_PER_SEC	32768
 
@@ -749,6 +876,9 @@ struct mtk_lpm {
 	void __iomem *dcm[21];		/* mtk_lpm_dcm_regs, read only */
 	void __iomem *infracfg;		/* MODULE_SW_CG status, read only */
 	void __iomem *sysram;		/* lpm-sysram, read only */
+	void __iomem *apmixed;		/* PLL_EN, PLL_RSTB, CON0, read only */
+	void __iomem *hwv;		/* PLL hardware voter, read only */
+	bool aborted;			/* prepare_late refused the suspend */
 	u32 req_mask_saved[SPM_HW_REQ_MASK_NUM];
 	bool req_mask_set;
 	u32 src_mask_saved[SPM_REQ_STA_NUM];
@@ -1120,6 +1250,79 @@ static u32 mtk_lpm_rd(struct mtk_lpm *lpm, u32 reg)
 	return val;
 }
 
+/* ---- parameters --------------------------------------------------------- */
+
+/*
+ * A copy of a string parameter, which sysfs may replace at any time, with
+ * the blanks around it dropped ("echo a,b > parameter" appends a newline).
+ * An empty result means off.
+ */
+static char *mtk_lpm_param(char **param, char *buf, size_t len)
+{
+	kernel_param_lock(THIS_MODULE);
+	strscpy(buf, *param ? *param : "", len);
+	kernel_param_unlock(THIS_MODULE);
+	return strim(buf);
+}
+
+/* @name is one of the comma separated words of @list (blanks ignored) */
+static bool mtk_lpm_list_has(const char *list, const char *name)
+{
+	size_t n = strlen(name);
+	const char *p = list;
+
+	while (p && *p) {
+		const char *end = strchrnul(p, ',');
+		const char *e = end;
+
+		p = skip_spaces(p);
+		while (e > p && isspace(e[-1]))
+			e--;
+		if (e - p == n && !strncasecmp(p, name, n))
+			return true;
+		p = *end ? end + 1 : NULL;
+	}
+	return false;
+}
+
+/* ---- what TF-A and the SPM program leave behind ------------------------ */
+
+/* the PLL state as the SPM and TF-A see it, and the AP's votes in the voter */
+static void mtk_lpm_log_apmixed(struct mtk_lpm *lpm, const char *when)
+{
+	static const struct { const char *name; u16 con0; } con0[] = {
+		{ "univpll", APMIXED_UNIVPLL_CON0 },
+		{ "mmpll", APMIXED_MMPLL_CON0 },
+		{ "msdcpll", APMIXED_MSDCPLL_CON0 },
+		{ "ufspll", APMIXED_UFSPLL_CON0 },
+	};
+	char buf[96], hwv[128];
+	struct seq_buf s;
+	unsigned int i;
+	bool con0_on = false;
+
+	if (!lpm->apmixed)
+		return;
+	seq_buf_init(&s, buf, sizeof(buf));
+	for (i = 0; i < ARRAY_SIZE(con0); i++) {
+		u32 v = readl(lpm->apmixed + con0[i].con0) & APMIXED_CON0_EN;
+
+		con0_on |= v;
+		seq_buf_printf(&s, " %s %u", con0[i].name, v);
+	}
+	if (lpm->hwv)
+		snprintf(hwv, sizeof(hwv), "AP enable votes 0x%03x, reset-bar votes 0x%x, done 0x%03x 0x%x",
+			 readl(lpm->hwv + HWV_PLL_EN_VOTE),
+			 readl(lpm->hwv + HWV_PLL_RSTB_VOTE),
+			 readl(lpm->hwv + HWV_PLL_EN_DONE),
+			 readl(lpm->hwv + HWV_PLL_RSTB_DONE));
+	else
+		strscpy(hwv, "not mapped", sizeof(hwv));
+	dev_info(lpm->dev, "%s, APMIXED: PLL_EN 0x%03x RSTB 0x%x, CON0 bit 0:%s%s; voter: %s\n",
+		 when, readl(lpm->apmixed + APMIXED_PLL_EN),
+		 readl(lpm->apmixed + APMIXED_PLL_RSTB), seq_buf_str(&s),
+		 con0_on ? " (set: counted by TF-A as a running PLL)" : "", hwv);
+}
 /* which of its programs TF-A ran for the last sleep, from lpm-sysram */
 static const char *mtk_lpm_bl31_path(const struct mtk_lpm_wake *w)
 {
@@ -1682,6 +1885,11 @@ static void mtk_lpm_log_entry(struct mtk_lpm *lpm)
 	mtk_lpm_log_dcm(lpm, "suspend entry");
 	mtk_lpm_log_cg_check(lpm, "suspend entry");
 	mtk_lpm_log_pwr(lpm, "suspend entry");
+	mtk_lpm_log_apmixed(lpm, "suspend entry");
+	dev_info(lpm->dev, "suspend entry: suspend source %s\n",
+		 READ_ONCE(suspend_src_all) ? "for all CPUs (system-suspend program)" :
+		 "from the cpuidle hook only (mtk_lpm.suspend_src_all=0)");
+	/* the last line before the sleep */
 
 	spin_lock(&lpm->lock);
 	e.seq = lpm->entry.seq + 1;
@@ -1708,31 +1916,161 @@ static void mtk_lpm_dvfsrc_start(struct mtk_lpm *lpm)
 /* see sleep_gate_unused */
 static void mtk_lpm_sleep_gate(struct mtk_lpm *lpm)
 {
-	const char *prefixes = READ_ONCE(sleep_gate_unused);
-	char *log;
+	char list[128], excl[128], *prefixes;
 	unsigned int n;
+	char *log;
 
-	if (!prefixes || !*prefixes)
+	prefixes = mtk_lpm_param(&sleep_gate_unused, list, sizeof(list));
+	if (!*prefixes)
 		return;
 	log = kmalloc(1024, GFP_KERNEL);
-	n = clk_sleep_gate_unused(prefixes, READ_ONCE(sleep_gate_exclude),
+	n = clk_sleep_gate_unused(prefixes,
+				  mtk_lpm_param(&sleep_gate_exclude, excl,
+						sizeof(excl)),
 				  log, log ? 1024 : 0);
 	dev_info(lpm->dev, "suspend entry: %u unused clocks gated for the sleep (%s): %s\n",
 		 n, prefixes, log && n ? log : "-");
 	kfree(log);
 }
 
+/* see sleep_gate_pll */
+static void mtk_lpm_sleep_gate_pll(struct mtk_lpm *lpm)
+{
+	char list[128], *prefixes;
+	char log[256];
+	unsigned int n;
+
+	prefixes = mtk_lpm_param(&sleep_gate_pll, list, sizeof(list));
+	if (!*prefixes)
+		return;
+	n = clk_sleep_unprepare_unused(prefixes, log, sizeof(log));
+	dev_info(lpm->dev, "suspend entry: %u unused PLLs off for the sleep (%s): %s\n",
+		 n, prefixes, n ? log : "-");
+}
+
+/* see sleep_pll_off; -EBUSY refuses the suspend */
+static int mtk_lpm_sleep_pll_off(struct mtk_lpm *lpm)
+{
+	char list[64], *names, offb[48], keptb[256], busy[48];
+	struct seq_buf off, kept;
+	bool any = false, force = READ_ONCE(sleep_pll_force);
+	u32 en0, rstb0;
+	unsigned int i;
+	int ret;
+
+	names = mtk_lpm_param(&sleep_pll_off, list, sizeof(list));
+	if (!*names)
+		return 0;
+	if (!lpm->apmixed) {
+		dev_warn(lpm->dev, "suspend entry: sleep_pll_off=%s: APMIXED not mapped, PLLs left on\n",
+			 names);
+		return 0;
+	}
+
+	seq_buf_init(&off, offb, sizeof(offb));
+	seq_buf_init(&kept, keptb, sizeof(keptb));
+	en0 = readl(lpm->apmixed + APMIXED_PLL_EN);
+	rstb0 = readl(lpm->apmixed + APMIXED_PLL_RSTB);
+	for (i = 0; i < ARRAY_SIZE(mtk_lpm_sleep_plls); i++) {
+		const struct mtk_lpm_pll *p = &mtk_lpm_sleep_plls[i];
+		bool voted;
+
+		if (!mtk_lpm_list_has(names, p->name))
+			continue;
+		any = true;
+		/* the AP's own vote before: set only when the clock driver votes */
+		voted = lpm->hwv &&
+			(readl(lpm->hwv + HWV_PLL_EN_VOTE) & BIT(p->en_bit));
+		ret = clk_sleep_hw_off(p->name, force, busy, sizeof(busy));
+		if (ret == -EBUSY) {
+			seq_buf_printf(&kept, "%s%s (%s enabled)",
+				       seq_buf_used(&kept) ? ", " : "", p->name,
+				       busy);
+			continue;
+		}
+		if (ret) {
+			seq_buf_printf(&kept, "%s%s (error %d)",
+				       seq_buf_used(&kept) ? ", " : "", p->name,
+				       ret);
+			continue;
+		}
+		if (!(readl(lpm->apmixed + APMIXED_PLL_EN) & BIT(p->en_bit))) {
+			seq_buf_printf(&off, "%s%s", seq_buf_used(&off) ? " " : "",
+				       p->name);
+			continue;
+		}
+		if (!voted) {
+			/*
+			 * Switched directly, and still enabled: another
+			 * master's vote keeps it running. Give it its
+			 * reset-bar back at once.
+			 */
+			clk_sleep_hw_on(p->name);
+			seq_buf_printf(&kept, "%s%s (still enabled after the switch-off: another master votes; on again)",
+				       seq_buf_used(&kept) ? ", " : "", p->name);
+		} else {
+			seq_buf_printf(&kept, "%s%s (the AP's vote is dropped, another master keeps it on)",
+				       seq_buf_used(&kept) ? ", " : "", p->name);
+		}
+	}
+	if (!any) {
+		dev_info(lpm->dev, "suspend entry: sleep_pll_off=%s: no PLL it can switch (univpll, mmpll)\n",
+			 names);
+		return 0;
+	}
+
+	dev_info(lpm->dev, "suspend entry: sleep_pll_off=%s: off %s; PLL_EN 0x%03x -> 0x%03x, RSTB 0x%x -> 0x%x%s%s\n",
+		 names, seq_buf_used(&off) ? seq_buf_str(&off) : "none", en0,
+		 readl(lpm->apmixed + APMIXED_PLL_EN), rstb0,
+		 readl(lpm->apmixed + APMIXED_PLL_RSTB),
+		 seq_buf_used(&kept) ? "; kept on: " : "",
+		 seq_buf_used(&kept) ? seq_buf_str(&kept) : "");
+	if (seq_buf_used(&kept) && READ_ONCE(sleep_pll_abort)) {
+		dev_warn(lpm->dev, "suspend entry: a PLL of sleep_pll_off stays on, refusing the suspend (mtk_lpm.sleep_pll_abort=1)\n");
+		return -EBUSY;
+	}
+	return 0;
+}
+
+/* see suspend_src_all */
+static void mtk_lpm_suspend_src(bool set)
+{
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < MTK_LPM_NUM_CPUS; cpu++)
+		lpm_smc_cpu_pm_lp(CPU_PM_LP_SUSPEND_SRC,
+				  set ? LPM_ACT_SET : LPM_ACT_CLR, cpu, 0);
+}
+
+/*
+ * All devices are noirq-suspended. The order matters: the clocks go off
+ * after the constraints and the resources are set (steps 1, 2), the gates
+ * before the PLLs feeding them (3, 4, 5), the snapshot is taken once the
+ * clocks are as they will be for the sleep (6), and the suspend source
+ * for all CPUs comes last (7). An error (-EBUSY from step 5) makes the PM
+ * core abort the suspend; restore_early then runs and undoes everything.
+ */
 static int mtk_lpm_s2idle_prepare_late(void)
 {
 	struct mtk_lpm *lpm = mtk_lpm_instance;
+	int ret;
 
+	lpm->aborted = false;
 	mtk_lpm_force_rc(lpm);
 	mtk_lpm_boot_init(lpm);
 	mtk_lpm_dvfsrc_start(lpm);
 	mtk_lpm_sleep_gate(lpm);
+	mtk_lpm_sleep_gate_pll(lpm);
+	ret = mtk_lpm_sleep_pll_off(lpm);
+	if (ret) {
+		lpm->aborted = true;
+		return ret;
+	}
 	mtk_lpm_req_mask(lpm, true);
 	mtk_lpm_src_unmask(lpm, true);
 	mtk_lpm_log_entry(lpm);
+	if (READ_ONCE(suspend_src_all))
+		mtk_lpm_suspend_src(true);
 	return 0;
 }
 
@@ -1740,12 +2078,22 @@ static void mtk_lpm_s2idle_restore_early(void)
 {
 	struct mtk_lpm *lpm = mtk_lpm_instance;
 
+	/* every clock below UNIVPLL and MMPLL needs them: first */
+	clk_sleep_hw_on_all();
 	/* before the devices resume and change the request status */
-	mtk_lpm_log_wake(lpm);
+	if (lpm->aborted)
+		dev_info(lpm->dev, "suspend aborted at the entry: no wake-up report\n");
+	else
+		mtk_lpm_log_wake(lpm);
+	mtk_lpm_suspend_src(false);
 	mtk_lpm_req_mask(lpm, false);
 	mtk_lpm_src_unmask(lpm, false);
+	/* the PLLs before the gates below them */
+	clk_sleep_reprepare_unused();
 	clk_sleep_ungate_unused();
+	mtk_lpm_log_apmixed(lpm, "suspend wake up");
 	mtk_lpm_unforce_rc(lpm);
+	lpm->aborted = false;
 }
 
 static void mtk_lpm_s2idle_end(void)
@@ -2112,6 +2460,9 @@ static int mtk_lpm_probe(struct platform_device *pdev)
 	lpm->infracfg = devm_ioremap(dev, MT6878_INFRACFG_AO_BASE, SZ_4K);
 	lpm->sysram = devm_ioremap(dev, MT6878_LPM_SYSRAM_BASE,
 				   MT6878_LPM_SYSRAM_SIZE);
+	/* sleep_pll_off reads PLL_EN back; without APMIXED it does nothing */
+	lpm->apmixed = devm_ioremap(dev, MT6878_APMIXED_BASE, SZ_4K);
+	lpm->hwv = devm_ioremap(dev, MT6878_HWV_BASE, MT6878_HWV_SIZE);
 	BUILD_BUG_ON(ARRAY_SIZE(mtk_lpm_dcm_regs) != ARRAY_SIZE(lpm->dcm));
 	for (i = 0; i < ARRAY_SIZE(mtk_lpm_dcm_regs); i++)
 		lpm->dcm[i] = devm_ioremap(dev, mtk_lpm_dcm_regs[i].pa, 4);
