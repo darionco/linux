@@ -10,8 +10,11 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/device.h>
+#include <linux/dma-mapping.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/soc/mediatek/mtk-cmdq.h>
@@ -33,6 +36,7 @@
 #define OVL_LAYER_SMI_ID_EN				BIT(0)
 #define OVL_BGCLR_SEL_IN				BIT(2)
 #define OVL_LAYER_AFBC_EN(n)				BIT(4+n)
+#define OVL_OUTPUT_CLAMP				BIT(26)
 #define DISP_REG_OVL_ROI_BGCLR			0x0028
 #define DISP_REG_OVL_SRC_CON			0x002c
 #define DISP_REG_OVL_CON(n)			(0x0030 + 0x20 * (n))
@@ -44,8 +48,23 @@
 #define OVL_CONST_BLEND					BIT(28)
 #define DISP_REG_OVL_RDMA_CTRL(n)		(0x00c0 + 0x20 * (n))
 #define DISP_REG_OVL_RDMA_GMC(n)		(0x00c8 + 0x20 * (n))
+#define DISP_REG_OVL_RDMA_FIFO_CTRL(n)		(0x00d0 + 0x20 * (n))
+#define OVL_RDMA_FIFO_SIZE				GENMASK(31, 16)
+#define DISP_REG_OVL_RDMA_MEM_GMC_S2(n)		(0x01e0 + 0x04 * (n))
+#define OVL_RDMA_ISSUE_REQ_TH				GENMASK(11, 0)
+#define OVL_RDMA_ISSUE_REQ_TH_URG			GENMASK(27, 16)
+#define OVL_RDMA_REQ_TH_ULTRA				BIT(29)
+#define DISP_REG_OVL_RDMA_BURST_CON1		0x01f4
+#define DISP_REG_OVL_RDMA_GREQ_NUM		0x01f8
+#define DISP_REG_OVL_RDMA_GREQ_URG_NUM		0x01fc
+#define DISP_REG_OVL_RDMA_ULTRA_SRC		0x020c
+#define DISP_REG_OVL_RDMA_BUF_LOW(n)		(0x0210 + 0x04 * (n))
+#define DISP_REG_OVL_RDMA_BUF_HIGH(n)		(0x0220 + 0x04 * (n))
+/* no name known; part of the same RDMA set */
+#define DISP_REG_OVL_RDMA_0230			0x0230
 #define DISP_REG_OVL_ADDR_MT2701		0x0040
 #define DISP_REG_OVL_CLRFMT_EXT			0x02d0
+#define DISP_REG_OVL_DATAPATH_EXT_CON		0x0324
 #define OVL_CON_CLRFMT_BIT_DEPTH_MASK(n)		(GENMASK(1, 0) << (4 * (n)))
 #define OVL_CON_CLRFMT_BIT_DEPTH(depth, n)		((depth) << (4 * (n)))
 #define OVL_CON_CLRFMT_8_BIT				(0)
@@ -144,6 +163,28 @@ static const u32 mt8195_formats[] = {
 	DRM_FORMAT_YUYV,
 };
 
+/*
+ * RDMA request and buffer settings of an OVL that a boot loader programs
+ * and the hardware resets with its power domain: written on every start.
+ * @fifo_size: entries of each layer's RDMA FIFO (RDMAn_FIFO_CTRL 31:16)
+ * @issue_req_th, @issue_req_th_urg: RDMAn_MEM_GMC_S2 request thresholds,
+ *				     with REQ_TH_ULTRA
+ * @burst_con1, @greq_num, @greq_urg_num, @ultra_src, @buf_low, @buf_high,
+ * @reg_0230: register values; @buf_low / @buf_high for each layer
+ */
+struct mtk_disp_ovl_rdma_setting {
+	u16 fifo_size;
+	u16 issue_req_th;
+	u16 issue_req_th_urg;
+	u32 burst_con1;
+	u32 greq_num;
+	u32 greq_urg_num;
+	u32 ultra_src;
+	u32 buf_low;
+	u32 buf_high;
+	u32 reg_0230;
+};
+
 struct mtk_disp_ovl_data {
 	unsigned int addr;
 	unsigned int gmc_bits;
@@ -159,6 +200,13 @@ struct mtk_disp_ovl_data {
 	bool bypass_shadow;
 	/* bits 35:32 of the layer address in ADDR_MSB */
 	bool supports_addr_msb;
+	/*
+	 * extended layers, enabled in DATAPATH_EXT_CON; this driver does
+	 * not use them, but a boot loader may leave them on
+	 */
+	bool has_ext_layers;
+	/* written on every start, with DATAPATH_CON OUTPUT_CLAMP */
+	const struct mtk_disp_ovl_rdma_setting *rdma;
 };
 
 /*
@@ -174,6 +222,8 @@ struct mtk_disp_ovl {
 	const struct mtk_disp_ovl_data	*data;
 	void				(*vblank_cb)(void *data);
 	void				*vblank_cb_data;
+	/* the RDMA settings found and written were logged */
+	bool				rdma_logged;
 };
 
 static irqreturn_t mtk_disp_ovl_irq_handler(int irq, void *dev_id)
@@ -266,6 +316,62 @@ void mtk_ovl_clk_disable(struct device *dev)
 	clk_disable_unprepare(ovl->clk);
 }
 
+/*
+ * The RDMA request and buffer settings of the OVL data, on every start: a
+ * power cycle of the display domain resets them (on MT6878 the FIFO size
+ * then reads twice the real one, and both RDMAs underflow). After OVL_EN,
+ * with the shadow registers bypassed; the OVL reset of mtk_ovl_config()
+ * comes before.
+ */
+static void mtk_ovl_rdma_setting(struct device *dev, struct mtk_disp_ovl *ovl)
+{
+	const struct mtk_disp_ovl_rdma_setting *rdma = ovl->data->rdma;
+	void __iomem *regs = ovl->regs;
+	u32 fifo, gmc_s2, burst, greq, urg, ultra, r230, con;
+	unsigned int i;
+
+	fifo = readl(regs + DISP_REG_OVL_RDMA_FIFO_CTRL(0));
+	gmc_s2 = readl(regs + DISP_REG_OVL_RDMA_MEM_GMC_S2(0));
+	burst = readl(regs + DISP_REG_OVL_RDMA_BURST_CON1);
+	greq = readl(regs + DISP_REG_OVL_RDMA_GREQ_NUM);
+	urg = readl(regs + DISP_REG_OVL_RDMA_GREQ_URG_NUM);
+	ultra = readl(regs + DISP_REG_OVL_RDMA_ULTRA_SRC);
+	r230 = readl(regs + DISP_REG_OVL_RDMA_0230);
+	con = readl(regs + DISP_REG_OVL_DATAPATH_CON);
+
+	for (i = 0; i < ovl->data->layer_nr; i++) {
+		writel_relaxed(FIELD_PREP(OVL_RDMA_FIFO_SIZE, rdma->fifo_size),
+			       regs + DISP_REG_OVL_RDMA_FIFO_CTRL(i));
+		writel_relaxed(FIELD_PREP(OVL_RDMA_ISSUE_REQ_TH, rdma->issue_req_th) |
+			       FIELD_PREP(OVL_RDMA_ISSUE_REQ_TH_URG,
+					  rdma->issue_req_th_urg) |
+			       OVL_RDMA_REQ_TH_ULTRA,
+			       regs + DISP_REG_OVL_RDMA_MEM_GMC_S2(i));
+		writel_relaxed(rdma->buf_low, regs + DISP_REG_OVL_RDMA_BUF_LOW(i));
+		writel_relaxed(rdma->buf_high, regs + DISP_REG_OVL_RDMA_BUF_HIGH(i));
+	}
+	writel_relaxed(rdma->burst_con1, regs + DISP_REG_OVL_RDMA_BURST_CON1);
+	writel_relaxed(rdma->greq_num, regs + DISP_REG_OVL_RDMA_GREQ_NUM);
+	writel_relaxed(rdma->greq_urg_num, regs + DISP_REG_OVL_RDMA_GREQ_URG_NUM);
+	writel_relaxed(rdma->ultra_src, regs + DISP_REG_OVL_RDMA_ULTRA_SRC);
+	writel_relaxed(rdma->reg_0230, regs + DISP_REG_OVL_RDMA_0230);
+	writel(con | OVL_OUTPUT_CLAMP, regs + DISP_REG_OVL_DATAPATH_CON);
+
+	/* the first start shows the boot loader's values */
+	if (ovl->rdma_logged)
+		return;
+	ovl->rdma_logged = true;
+	dev_info(dev, "RDMA settings (found -> written): fifo_ctrl %08x -> %08x, gmc_s2 %08x -> %08x, burst_con1 %08x -> %08x, greq %08x -> %08x, greq_urg %08x -> %08x, ultra_src %08x -> %08x, +0x230 %08x -> %08x, datapath_con %08x -> %08x\n",
+		 fifo, readl(regs + DISP_REG_OVL_RDMA_FIFO_CTRL(0)),
+		 gmc_s2, readl(regs + DISP_REG_OVL_RDMA_MEM_GMC_S2(0)),
+		 burst, readl(regs + DISP_REG_OVL_RDMA_BURST_CON1),
+		 greq, readl(regs + DISP_REG_OVL_RDMA_GREQ_NUM),
+		 urg, readl(regs + DISP_REG_OVL_RDMA_GREQ_URG_NUM),
+		 ultra, readl(regs + DISP_REG_OVL_RDMA_ULTRA_SRC),
+		 r230, readl(regs + DISP_REG_OVL_RDMA_0230),
+		 con, readl(regs + DISP_REG_OVL_DATAPATH_CON));
+}
+
 void mtk_ovl_start(struct device *dev)
 {
 	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
@@ -279,6 +385,9 @@ void mtk_ovl_start(struct device *dev)
 	}
 	writel_relaxed(OVL_EN | (ovl->data->bypass_shadow ? OVL_BYPASS_SHADOW : 0),
 		       ovl->regs + DISP_REG_OVL_EN);
+
+	if (ovl->data->rdma)
+		mtk_ovl_rdma_setting(dev, ovl);
 }
 
 void mtk_ovl_stop(struct device *dev)
@@ -410,6 +519,10 @@ void mtk_ovl_layer_off(struct device *dev, unsigned int idx,
 			   DISP_REG_OVL_SRC_CON, BIT(idx));
 	mtk_ddp_write(cmdq_pkt, 0, &ovl->cmdq_reg, ovl->regs,
 		      DISP_REG_OVL_RDMA_CTRL(idx));
+	/* no extended layer is ever on here: off with any layer */
+	if (ovl->data->has_ext_layers)
+		mtk_ddp_write(cmdq_pkt, 0, &ovl->cmdq_reg, ovl->regs,
+			      DISP_REG_OVL_DATAPATH_EXT_CON);
 }
 
 static unsigned int mtk_ovl_fmt_convert(struct mtk_disp_ovl *ovl,
@@ -623,6 +736,46 @@ static const struct component_ops mtk_disp_ovl_component_ops = {
 	.unbind = mtk_disp_ovl_unbind,
 };
 
+/*
+ * Without an IOMMU the OVL fetches from physical addresses, and the platform
+ * default DMA mask of 32 bits bounces every buffer above 4 GiB through
+ * swiotlb. An OVL with supports_addr_msb takes address bits 35:32 in
+ * ADDR_MSB, so it could fetch those buffers directly, but whether the path
+ * from the OVL to DRAM carries bits 35:32 without the IOMMU is not proven
+ * yet. Off until a board opts in with the mediatek,ovl-34bit-address
+ * property, read at probe.
+ *
+ * With the option set, a memory-region on the OVL node is assigned to the
+ * OVL as its DMA pool: the buffers mediatek-drm allocates itself (fbdev,
+ * dumb buffers) then come from that region, which the board can place
+ * above 4 GiB. Imported buffers are not affected.
+ */
+static int mtk_disp_ovl_dma_init(struct device *dev,
+				 const struct mtk_disp_ovl_data *data)
+{
+	int ret;
+
+	if (!of_property_read_bool(dev->of_node,
+				   "mediatek,ovl-34bit-address") ||
+	    !data->supports_addr_msb || device_iommu_mapped(dev))
+		return 0;
+
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to set the 34-bit DMA mask\n");
+
+	dev_info(dev, "no IOMMU, DMA mask %#llx (34-bit, ADDR_MSB)\n",
+		 (unsigned long long)dma_get_mask(dev));
+
+	/* -ENODEV: no memory-region, buffers come from the default allocator */
+	ret = of_reserved_mem_device_init(dev);
+	if (ret && ret != -ENODEV)
+		dev_warn(dev, "memory-region not assigned (%d), default allocator\n",
+			 ret);
+
+	return 0;
+}
+
 static int mtk_disp_ovl_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -656,16 +809,27 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
 	priv->data = of_device_get_match_data(dev);
 	platform_set_drvdata(pdev, priv);
 
+	/*
+	 * Before component_add(): the DRM device binds only after that, and
+	 * takes this device as its DMA device for every buffer.
+	 */
+	ret = mtk_disp_ovl_dma_init(dev, priv->data);
+	if (ret)
+		return ret;
+
 	ret = devm_request_irq(dev, irq, mtk_disp_ovl_irq_handler,
 			       IRQF_TRIGGER_NONE, dev_name(dev), priv);
-	if (ret < 0)
+	if (ret < 0) {
+		of_reserved_mem_device_release(dev);
 		return dev_err_probe(dev, ret, "Failed to request irq %d\n", irq);
+	}
 
 	pm_runtime_enable(dev);
 
 	ret = component_add(dev, &mtk_disp_ovl_component_ops);
 	if (ret) {
 		pm_runtime_disable(dev);
+		of_reserved_mem_device_release(dev);
 		return dev_err_probe(dev, ret, "Failed to add component\n");
 	}
 
@@ -676,6 +840,7 @@ static void mtk_disp_ovl_remove(struct platform_device *pdev)
 {
 	component_del(&pdev->dev, &mtk_disp_ovl_component_ops);
 	pm_runtime_disable(&pdev->dev);
+	of_reserved_mem_device_release(&pdev->dev);
 }
 
 static const struct mtk_disp_ovl_data mt2701_ovl_driver_data = {
@@ -701,6 +866,26 @@ static const struct mtk_disp_ovl_data mt8167_ovl_driver_data = {
  * OVL_2L of MT6878: as on MT8192, with 36-bit layer addresses and the
  * shadow registers bypassed, as the MediaTek downstream driver runs it.
  */
+/*
+ * MT6878 OVL_2L, direct link to the display: the values the boot loader
+ * leaves: 288 FIFO entries,
+ * request thresholds 191 / 95 with REQ_TH_ULTRA, request counts of 5 for
+ * the two layers, buffer low 0 and high with PRE_ULTRA_HIGH_DIS (bit 31),
+ * ultra source 0x8040.
+ */
+static const struct mtk_disp_ovl_rdma_setting mt6878_ovl_rdma_setting = {
+	.fifo_size = 288,
+	.issue_req_th = 191,
+	.issue_req_th_urg = 95,
+	.burst_con1 = 0x16666442,
+	.greq_num = 0xf1ff0055,
+	.greq_urg_num = 0x55,
+	.ultra_src = 0x8040,
+	.buf_low = 0,
+	.buf_high = BIT(31),
+	.reg_0230 = 0x00030001,
+};
+
 static const struct mtk_disp_ovl_data mt6878_ovl_2l_driver_data = {
 	.addr = DISP_REG_OVL_ADDR_MT8173,
 	.gmc_bits = 10,
@@ -714,6 +899,8 @@ static const struct mtk_disp_ovl_data mt6878_ovl_2l_driver_data = {
 	.num_formats = ARRAY_SIZE(mt8173_formats),
 	.bypass_shadow = true,
 	.supports_addr_msb = true,
+	.has_ext_layers = true,
+	.rdma = &mt6878_ovl_rdma_setting,
 };
 
 static const struct mtk_disp_ovl_data mt8173_ovl_driver_data = {

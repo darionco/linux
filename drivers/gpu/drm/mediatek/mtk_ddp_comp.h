@@ -93,7 +93,8 @@ struct mtk_ddp_comp_funcs {
 	/* outputs driving command mode panels: frames are sent on request */
 	bool (*is_cmd_mode)(struct device *dev);
 	void (*wait_idle)(struct device *dev);
-	void (*trigger)(struct device *dev);
+	bool (*busy)(struct device *dev);
+	int (*trigger)(struct device *dev);
 };
 
 struct mtk_ddp_comp {
@@ -178,10 +179,20 @@ static inline void mtk_ddp_comp_wait_idle(struct mtk_ddp_comp *comp)
 		comp->funcs->wait_idle(comp->dev);
 }
 
-static inline void mtk_ddp_comp_trigger(struct mtk_ddp_comp *comp)
+/* a frame or a command is still on the link: a frame cannot start now */
+static inline bool mtk_ddp_comp_busy(struct mtk_ddp_comp *comp)
+{
+	if (comp->funcs && comp->funcs->busy)
+		return comp->funcs->busy(comp->dev);
+	return false;
+}
+
+/* 0 when the frame was started, -EBUSY when the output could not take it */
+static inline int mtk_ddp_comp_trigger(struct mtk_ddp_comp *comp)
 {
 	if (comp->funcs && comp->funcs->trigger)
-		comp->funcs->trigger(comp->dev);
+		return comp->funcs->trigger(comp->dev);
+	return 0;
 }
 
 static inline void mtk_ddp_comp_register_vblank_cb(struct mtk_ddp_comp *comp,

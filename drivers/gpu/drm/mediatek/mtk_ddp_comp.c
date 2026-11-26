@@ -324,6 +324,7 @@ static const struct mtk_ddp_comp_funcs ddp_dsi = {
 	.register_vblank_cb = mtk_dsi_ddp_register_vblank_cb,
 	.unregister_vblank_cb = mtk_dsi_ddp_unregister_vblank_cb,
 	.wait_idle = mtk_dsi_ddp_wait_idle,
+	.busy = mtk_dsi_ddp_busy,
 	.trigger = mtk_dsi_ddp_trigger,
 };
 
