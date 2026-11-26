@@ -50,6 +50,7 @@
 #define DSI_RESET			BIT(0)
 #define DSI_EN				BIT(1)
 #define DPHY_RESET			BIT(2)
+#define DSI_CM_WAIT_DATA_EVERY_LINE_EN	BIT(24)
 
 #define DSI_MODE_CTRL		0x14
 #define MODE				(3)
@@ -107,6 +108,45 @@
 
 #define DSI_RACK		0x84
 #define RACK				BIT(0)
+
+/* DCS command of the continuation packets of a command mode frame */
+#define DSI_MEM_CONTI		0x90
+
+#define DSI_RESERVED		0xf0
+/* blocks the buffer's ultra request between SOF and VACT; 1 at reset */
+#define DSI_VDE_BLOCK_ULTRA		BIT(29)
+#define DSI_DEBUG_SEL		0x170
+#define DSI_MM_RST_SEL			BIT(10)
+
+/* TX buffer between the display pipe and the link, in tx_buf_unit entries */
+#define DSI_BUF_CON0		0x400
+#define DSI_BUF_EN			BIT(0)
+#define DSI_BUF_CON1		0x404
+#define DSI_BUF_VALID_TH		GENMASK(14, 0)
+#define DSI_TX_BUF_RW_TIMES	0x410
+#define DSI_BUF_SODI_HIGH	0x414
+#define DSI_BUF_SODI_LOW	0x418
+#define DSI_BUF_PREULTRA_HIGH	0x424
+#define DSI_BUF_PREULTRA_LOW	0x428
+#define DSI_BUF_ULTRA_HIGH	0x42c
+#define DSI_BUF_ULTRA_LOW	0x430
+#define DSI_BUF_URGENT_HIGH	0x434
+#define DSI_BUF_URGENT_LOW	0x438
+#define DSI_BUF_PREURGENT_HIGH	0x43c
+
+/*
+ * The thresholds are the buffer fill that the link drains in this many
+ * microseconds (at 860 Mbps on four
+ * lanes they give the values the boot loader leaves)
+ */
+#define DSI_BUF_VALID_TH_US		25
+#define DSI_BUF_SODI_LOW_US		28
+#define DSI_BUF_PREULTRA_HIGH_US	26
+#define DSI_BUF_PREULTRA_LOW_US		25
+#define DSI_BUF_ULTRA_HIGH_US		25
+#define DSI_BUF_ULTRA_LOW_US		23
+#define DSI_BUF_URGENT_HIGH_US		15
+#define DSI_BUF_URGENT_LOW_US		14
 
 #define DSI_PHY_LCCON		0x104
 #define LC_HS_TX_EN			BIT(0)
@@ -202,14 +242,11 @@ struct mtk_phy_timing {
 };
 
 /*
- * MT6878: the TX buffer of the controller (and two control registers) that
- * the MediaTek driver programs on every power up and this driver does not.
- * Kept as the boot loader set them and written back after a power down of
- * the domain; BUF_CON0 (buffer enable) last.
+ * MT6878: the TX buffer registers as the boot loader left them, read at
+ * probe. mtk_dsi_tx_buf_setup() takes from this copy what it does not
+ * compute (RW_TIMES, SODI_HIGH, the other bits of BUF_CON0).
  */
 static const u16 mtk_dsi_boot_regs[] = {
-	0x0f0,	/* DSI_RESERVED */
-	0x170,	/* DSI_DEBUG_SEL */
 	0x404,	/* DSI_BUF_CON1 */
 	0x410,	/* DSI_TX_BUF_RW_TIMES */
 	0x414, 0x418,	/* DSI_BUF_SODI_HIGH/LOW */
@@ -235,6 +272,26 @@ struct mtk_dsi_driver_data {
 	 * panel: keep its D-PHY timings and its lane state.
 	 */
 	bool boot_handover;
+	/*
+	 * Command mode: the DCS command of the continuation packets of a
+	 * frame is programmable (DSI_MEM_CONTI, 0 at reset), and the engine
+	 * waits for data every line unless DSI_CM_WAIT_DATA_EVERY_LINE_EN,
+	 * set at reset, is cleared. Both are set on every enable.
+	 */
+	bool has_mem_conti;
+	/*
+	 * Engine settings at reset values after a reset or a power down,
+	 * programmed after every engine reset: DSI_RESERVED
+	 * DSI_VDE_BLOCK_ULTRA cleared (the buffer may ask for ultra from SOF
+	 * on), DSI_DEBUG_SEL DSI_MM_RST_SEL set.
+	 */
+	bool has_ultra_rst_sel;
+	/*
+	 * Bytes per entry of the TX buffer in front of the link, 0 if there
+	 * is none. The buffer is off and empty after a reset or a power down
+	 * and is programmed after every engine reset, enabled last.
+	 */
+	u16 tx_buf_unit;
 };
 
 struct mtk_dsi {
@@ -268,6 +325,10 @@ struct mtk_dsi {
 	bool boot_regs_valid;
 	/* the state of a stuck frame was logged since the last power on */
 	bool stuck_logged;
+	/* frames started since the last power on, for one register check */
+	unsigned int frames_started;
+	/* the TX buffer values were logged since the last power on */
+	bool tx_buf_logged;
 
 	/* command mode: a frame has been started and is not done yet */
 	bool frame_pending;
@@ -380,10 +441,134 @@ static void mtk_dsi_disable(struct mtk_dsi *dsi)
 	mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_EN, 0);
 }
 
+static bool mtk_dsi_is_cmd_mode(struct mtk_dsi *dsi);
+
+/*
+ * Write Memory Continue after the first packet of a frame, and one frame
+ * without a wait for data at every line; both come back at their reset
+ * values after a reset or a power down of the domain.
+ */
+static void mtk_dsi_cmd_mode_frame_setup(struct mtk_dsi *dsi)
+{
+	if (!dsi->driver_data->has_mem_conti || !mtk_dsi_is_cmd_mode(dsi))
+		return;
+	writel(MIPI_DCS_WRITE_MEMORY_CONTINUE, dsi->regs + DSI_MEM_CONTI);
+	mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_CM_WAIT_DATA_EVERY_LINE_EN, 0);
+}
+
+/* the boot loader's value of a register of mtk_dsi_boot_regs, if kept */
+static bool mtk_dsi_boot_reg(struct mtk_dsi *dsi, u16 reg, u32 *val)
+{
+	unsigned int i;
+
+	if (!dsi->boot_regs_valid)
+		return false;
+	for (i = 0; i < ARRAY_SIZE(mtk_dsi_boot_regs); i++) {
+		if (mtk_dsi_boot_regs[i] == reg) {
+			*val = dsi->boot_regs[i];
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * The TX buffer (tx_buf_unit): disabled, its thresholds from the lane rate
+ * and the lane count, then enabled last. RW_TIMES, SODI_HIGH and the other
+ * bits of BUF_CON0 have no formula here and come from the boot copy;
+ * without one, RW_TIMES is the frame in 16-byte words (the boot value for
+ * 1440x1440 RGB888) and SODI_HIGH is left as found. Before the next frame
+ * start, after the engine reset.
+ */
+static void mtk_dsi_tx_buf_setup(struct mtk_dsi *dsi)
+{
+	u32 unit = dsi->driver_data->tx_buf_unit;
+	u32 rate = DIV_ROUND_CLOSEST(dsi->data_rate, HZ_PER_MHZ);
+	u32 con0, con1, rw_times, sodi_high;
+	bool boot_con0, boot_rw, boot_sodi;
+	int bpp;
+
+#define DSI_BUF_TH(us)	((us) * rate * dsi->lanes / 8 / unit)
+
+	con0 = readl(dsi->regs + DSI_BUF_CON0) & ~DSI_BUF_EN;
+	boot_con0 = mtk_dsi_boot_reg(dsi, DSI_BUF_CON0, &con0);
+	con0 &= ~DSI_BUF_EN;
+	writel(con0, dsi->regs + DSI_BUF_CON0);
+
+	/* bits 31:16 of BUF_CON1 are a fixed field of the hardware */
+	con1 = readl(dsi->regs + DSI_BUF_CON1) & ~DSI_BUF_VALID_TH;
+	con1 |= FIELD_PREP(DSI_BUF_VALID_TH, DSI_BUF_TH(DSI_BUF_VALID_TH_US));
+	writel(con1, dsi->regs + DSI_BUF_CON1);
+
+	boot_rw = mtk_dsi_boot_reg(dsi, DSI_TX_BUF_RW_TIMES, &rw_times);
+	if (!boot_rw) {
+		bpp = mipi_dsi_pixel_format_to_bpp(dsi->format);
+		rw_times = DIV_ROUND_UP(dsi->vm.hactive * max(bpp, 0) / 8, 16) *
+			   dsi->vm.vactive;
+	}
+	writel(rw_times, dsi->regs + DSI_TX_BUF_RW_TIMES);
+
+	boot_sodi = mtk_dsi_boot_reg(dsi, DSI_BUF_SODI_HIGH, &sodi_high);
+	if (boot_sodi)
+		writel(sodi_high, dsi->regs + DSI_BUF_SODI_HIGH);
+	else
+		sodi_high = readl(dsi->regs + DSI_BUF_SODI_HIGH);
+	writel(DSI_BUF_TH(DSI_BUF_SODI_LOW_US), dsi->regs + DSI_BUF_SODI_LOW);
+	writel(DSI_BUF_TH(DSI_BUF_PREULTRA_HIGH_US), dsi->regs + DSI_BUF_PREULTRA_HIGH);
+	writel(DSI_BUF_TH(DSI_BUF_PREULTRA_LOW_US), dsi->regs + DSI_BUF_PREULTRA_LOW);
+	writel(DSI_BUF_TH(DSI_BUF_ULTRA_HIGH_US), dsi->regs + DSI_BUF_ULTRA_HIGH);
+	writel(DSI_BUF_TH(DSI_BUF_ULTRA_LOW_US), dsi->regs + DSI_BUF_ULTRA_LOW);
+	writel(DSI_BUF_TH(DSI_BUF_URGENT_HIGH_US), dsi->regs + DSI_BUF_URGENT_HIGH);
+	writel(DSI_BUF_TH(DSI_BUF_URGENT_LOW_US), dsi->regs + DSI_BUF_URGENT_LOW);
+	writel(0, dsi->regs + DSI_BUF_PREURGENT_HIGH);
+
+	/* the buffer on last */
+	writel(con0 | DSI_BUF_EN, dsi->regs + DSI_BUF_CON0);
+
+	if (dsi->tx_buf_logged)
+		return;
+	dsi->tx_buf_logged = true;
+	dev_info(dsi->dev, "TX buffer at %u Mbps x %u lanes: con0 %08x con1 %08x rw_times %08x%s sodi %08x%s/%08x preultra %08x/%08x ultra %08x/%08x urgent %08x/%08x\n",
+		 rate, dsi->lanes, readl(dsi->regs + DSI_BUF_CON0),
+		 readl(dsi->regs + DSI_BUF_CON1), rw_times,
+		 boot_rw ? "" : " (computed)", sodi_high,
+		 boot_sodi ? "" : " (as found)",
+		 readl(dsi->regs + DSI_BUF_SODI_LOW),
+		 readl(dsi->regs + DSI_BUF_PREULTRA_HIGH),
+		 readl(dsi->regs + DSI_BUF_PREULTRA_LOW),
+		 readl(dsi->regs + DSI_BUF_ULTRA_HIGH),
+		 readl(dsi->regs + DSI_BUF_ULTRA_LOW),
+		 readl(dsi->regs + DSI_BUF_URGENT_HIGH),
+		 readl(dsi->regs + DSI_BUF_URGENT_LOW));
+	if (!boot_con0)
+		dev_info(dsi->dev, "TX buffer: no boot copy, BUF_CON0 as found with BUF_EN\n");
+#undef DSI_BUF_TH
+}
+
+/*
+ * A software reset of the engine. With has_ultra_rst_sel, the settings a
+ * reset or a power down of the domain returns to their reset values are
+ * written right after it: the shadow bypass again (a write would otherwise
+ * go to the shadow register only), then the ultra and reset select bits.
+ */
 static void mtk_dsi_reset_engine(struct mtk_dsi *dsi)
 {
+	const struct mtk_dsi_driver_data *data = dsi->driver_data;
+
 	mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_RESET, DSI_RESET);
 	mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_RESET, 0);
+
+	if (!data->has_ultra_rst_sel)
+		return;
+	if (data->has_shadow_ctl)
+		writel(FORCE_COMMIT | BYPASS_SHADOW,
+		       dsi->regs + data->reg_shadow_dbg_off);
+	mtk_dsi_mask(dsi, DSI_RESERVED, DSI_VDE_BLOCK_ULTRA, 0);
+	mtk_dsi_mask(dsi, DSI_DEBUG_SEL, DSI_MM_RST_SEL, DSI_MM_RST_SEL);
+	mtk_dsi_cmd_mode_frame_setup(dsi);
+	/* not on the way down: the buffer stays off until the next power on */
+	if (data->tx_buf_unit && dsi->refcount)
+		mtk_dsi_tx_buf_setup(dsi);
 }
 
 static void mtk_dsi_reset_dphy(struct mtk_dsi *dsi)
@@ -672,6 +857,8 @@ static void mtk_dsi_config_cmd_mode(struct mtk_dsi *dsi)
 {
 	struct videomode *vm = &dsi->vm;
 
+	mtk_dsi_cmd_mode_frame_setup(dsi);
+
 	writel(FIELD_PREP(VACT_NL, vm->vactive), dsi->regs + DSI_VACT_NL);
 
 	if (dsi->driver_data->has_size_ctl)
@@ -809,23 +996,13 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 		status &= ~FRAME_DONE_INT_FLAG;
 	}
 
-	if (te_sync && (status & TE_RDY_INT_FLAG)) {
-		void (*callback)(void *data);
-		void *callback_data;
-		unsigned long flags;
-
-		mtk_dsi_mask(dsi, DSI_INTSTA, TE_RDY_INT_FLAG, 0);
-		spin_lock_irqsave(&dsi->frame_lock, flags);
-		callback = dsi->vblank_cb;
-		callback_data = dsi->vblank_cb_data;
-		spin_unlock_irqrestore(&dsi->frame_lock, flags);
-		if (callback)
-			callback(callback_data);
-		status &= ~TE_RDY_INT_FLAG;
-	}
-
-	if (status) {
+	/*
+	 * Command completions first: the TE callback below may start a frame,
+	 * and the read acknowledge loop must not then wait for that frame.
+	 */
+	if (status & ~TE_RDY_INT_FLAG) {
 		unsigned int tries = MTK_DSI_IRQ_RACK_TRIES;
+		u32 cmd_status = status & ~TE_RDY_INT_FLAG;
 
 		/*
 		 * Bounded: a controller that stays busy (a frame stuck in the
@@ -843,9 +1020,23 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 			dev_warn_ratelimited(dsi->dev, "still busy in the interrupt (INTSTA 0x%08x), giving up\n",
 					     tmp);
 
-		mtk_dsi_mask(dsi, DSI_INTSTA, status, 0);
-		mtk_dsi_irq_data_set(dsi, status);
+		mtk_dsi_mask(dsi, DSI_INTSTA, cmd_status, 0);
+		mtk_dsi_irq_data_set(dsi, cmd_status);
 		wake_up_interruptible(&dsi->irq_wait_queue);
+	}
+
+	if (te_sync && (status & TE_RDY_INT_FLAG)) {
+		void (*callback)(void *data);
+		void *callback_data;
+		unsigned long flags;
+
+		mtk_dsi_mask(dsi, DSI_INTSTA, TE_RDY_INT_FLAG, 0);
+		spin_lock_irqsave(&dsi->frame_lock, flags);
+		callback = dsi->vblank_cb;
+		callback_data = dsi->vblank_cb_data;
+		spin_unlock_irqrestore(&dsi->frame_lock, flags);
+		if (callback)
+			callback(callback_data);
 	}
 
 	return IRQ_HANDLED;
@@ -896,30 +1087,6 @@ static void mtk_dsi_release_boot_clks(struct mtk_dsi *dsi)
 	clk_disable_unprepare(dsi->digital_clk);
 	clk_disable_unprepare(dsi->engine_clk);
 	dsi->boot_clks_held = false;
-}
-
-/* Write back the boot loader registers a power down of the domain reset */
-static void mtk_dsi_restore_boot_regs(struct mtk_dsi *dsi)
-{
-	unsigned int i, restored = 0;
-	u32 val;
-
-	if (!dsi->boot_regs_valid)
-		return;
-
-	for (i = 0; i < ARRAY_SIZE(mtk_dsi_boot_regs); i++) {
-		val = readl(dsi->regs + mtk_dsi_boot_regs[i]);
-		if (val == dsi->boot_regs[i])
-			continue;
-		dev_dbg(dsi->dev, "%#05x: %08x, boot loader left %08x\n",
-			mtk_dsi_boot_regs[i], val, dsi->boot_regs[i]);
-		writel(dsi->boot_regs[i], dsi->regs + mtk_dsi_boot_regs[i]);
-		restored++;
-	}
-
-	if (restored)
-		dev_info(dsi->dev, "wrote back %u buffer registers of the boot loader\n",
-			 restored);
 }
 
 static int mtk_dsi_poweron(struct mtk_dsi *dsi)
@@ -984,6 +1151,7 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	}
 
 	mtk_dsi_release_boot_clks(dsi);
+	dsi->tx_buf_logged = false;
 
 	/*
 	 * Shadow bypass first: after a power down of the domain the shadow
@@ -1000,9 +1168,9 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	if (!(readl(dsi->regs + DSI_CON_CTRL) & DSI_EN))
 		dev_warn(dev, "enable does not read back (CON_CTRL %08x)\n",
 			 readl(dsi->regs + DSI_CON_CTRL));
-	mtk_dsi_restore_boot_regs(dsi);
 	mtk_dsi_phy_timconfig(dsi);
 	dsi->stuck_logged = false;
+	dsi->frames_started = 0;
 
 	if (mtk_dsi_is_cmd_mode(dsi)) {
 		mtk_dsi_config_cmd_mode(dsi);
@@ -1237,8 +1405,11 @@ void mtk_dsi_ddp_unregister_vblank_cb(struct device *dev)
  */
 static void mtk_dsi_log_stuck(struct mtk_dsi *dsi)
 {
-	dev_info(dsi->dev, "stuck frame: con %08x mode %08x txrx %08x ps %08x size %08x cmdq_size %08x cmdq0 %08x lccon %08x ld0con %08x dbg6 %08x dbg7 %08x buf %08x %08x\n",
+	dev_info(dsi->dev, "stuck frame: intsta %08x con %08x mem_conti %08x mode %08x txrx %08x ps %08x size %08x cmdq_size %08x cmdq0 %08x lccon %08x ld0con %08x dbg6 %08x dbg7 %08x buf %08x %08x\n",
+		 readl(dsi->regs + DSI_INTSTA),
 		 readl(dsi->regs + DSI_CON_CTRL),
+		 dsi->driver_data->has_mem_conti ?
+		 readl(dsi->regs + DSI_MEM_CONTI) : 0,
 		 readl(dsi->regs + DSI_MODE_CTRL),
 		 readl(dsi->regs + DSI_TXRX_CTRL),
 		 readl(dsi->regs + DSI_PSCTRL),
@@ -1293,12 +1464,30 @@ void mtk_dsi_ddp_wait_idle(struct device *dev)
 }
 
 /*
+ * Command mode, interrupt context: can a frame start right now? A frame of
+ * ours still on the link, or a DCS command (mtk_dsi_host_transfer() does not
+ * wait for an armed frame), keeps the controller busy.
+ */
+bool mtk_dsi_ddp_busy(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	if (!dsi->enabled || !mtk_dsi_is_cmd_mode(dsi))
+		return false;
+
+	return READ_ONCE(dsi->frame_pending) ||
+	       (readl(dsi->regs + DSI_INTSTA) & DSI_BUSY);
+}
+
+/*
  * Send one frame to a command mode panel: a DCS write_memory_start long
  * packet whose payload is the output of the display pipeline. The mutex
  * of the CRTC must have been enabled before. In cmd_te_sync mode the TE
- * interrupt invokes this after process context has waited for idle.
+ * interrupt invokes this after process context has waited for idle and
+ * after mtk_dsi_ddp_busy() said no; -EBUSY if the controller is busy
+ * nevertheless (the caller keeps the frame for the next TE).
  */
-void mtk_dsi_ddp_trigger(struct device *dev)
+int mtk_dsi_ddp_trigger(struct device *dev)
 {
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 	u32 reg_cmdq_off = dsi->driver_data->reg_cmdq_off;
@@ -1306,17 +1495,33 @@ void mtk_dsi_ddp_trigger(struct device *dev)
 	unsigned long flags;
 
 	if (!dsi->enabled || !mtk_dsi_is_cmd_mode(dsi))
-		return;
+		return 0;
 
 	if (READ_ONCE(mtk_drm_cmd_te_sync)) {
-		/* The process-context update waited for EOF before arming TE. */
-		if (WARN_ON_ONCE(READ_ONCE(dsi->frame_pending) ||
-				 (readl(dsi->regs + DSI_INTSTA) & DSI_BUSY)))
-			return;
+		if (mtk_dsi_ddp_busy(dev))
+			return -EBUSY;
 	} else {
 		mtk_dsi_wait_frame_done(dsi);
 		mtk_dsi_wait_for_idle(dsi);
 	}
+
+	/* once per power on, after the first frame: did the setup hold? */
+	if (dsi->frames_started++ == 1 && dsi->driver_data->has_ultra_rst_sel)
+		dev_info(dsi->dev, "after the first frame: intsta %08x con %08x mem_conti %08x reserved %08x debug_sel %08x shadow %08x buf_con0 %08x rw_times %08x\n",
+			 readl(dsi->regs + DSI_INTSTA),
+			 readl(dsi->regs + DSI_CON_CTRL),
+			 dsi->driver_data->has_mem_conti ?
+			 readl(dsi->regs + DSI_MEM_CONTI) : 0,
+			 dsi->driver_data->has_ultra_rst_sel ?
+			 readl(dsi->regs + DSI_RESERVED) : 0,
+			 dsi->driver_data->has_ultra_rst_sel ?
+			 readl(dsi->regs + DSI_DEBUG_SEL) : 0,
+			 dsi->driver_data->has_shadow_ctl ?
+			 readl(dsi->regs + dsi->driver_data->reg_shadow_dbg_off) : 0,
+			 dsi->driver_data->tx_buf_unit ?
+			 readl(dsi->regs + DSI_BUF_CON0) : 0,
+			 dsi->driver_data->tx_buf_unit ?
+			 readl(dsi->regs + DSI_TX_BUF_RW_TIMES) : 0);
 
 	/* commands sent in between have overwritten the queue */
 	writel(FIELD_PREP(CONFIG, HSTX | FRAME_PACKET) |
@@ -1332,6 +1537,8 @@ void mtk_dsi_ddp_trigger(struct device *dev)
 	spin_unlock_irqrestore(&dsi->frame_lock, flags);
 
 	mtk_dsi_start(dsi);
+
+	return 0;
 }
 
 static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)
@@ -1778,6 +1985,9 @@ static const struct mtk_dsi_driver_data mt6878_dsi_driver_data = {
 	.has_size_ctl = true,
 	.cmdq_long_packet_ctl = true,
 	.boot_handover = true,
+	.has_mem_conti = true,
+	.has_ultra_rst_sel = true,
+	.tx_buf_unit = 32,
 };
 
 static const struct mtk_dsi_driver_data mt8173_dsi_driver_data = {

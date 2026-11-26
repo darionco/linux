@@ -37,9 +37,46 @@
 #define DRIVER_MAJOR 1
 #define DRIVER_MINOR 0
 
+/*
+ * Read at module load only: DSI_INTEN and the vblank source of a command
+ * mode CRTC are set up when the output is enabled, and the interrupt handler
+ * reads the flag on every interrupt. Flipping it on a running output would
+ * leave the TE interrupt enabled but unacknowledged (Y -> N) or wait for a
+ * TE interrupt that is masked (N -> Y).
+ */
 bool mtk_drm_cmd_te_sync;
-module_param_named(cmd_te_sync, mtk_drm_cmd_te_sync, bool, 0644);
+module_param_named(cmd_te_sync, mtk_drm_cmd_te_sync, bool, 0444);
 MODULE_PARM_DESC(cmd_te_sync, "Command mode: trigger frames and vblank on panel TE");
+
+/*
+ * Asynchronous (cursor) plane updates write the layer registers of a
+ * command mode CRTC without the shadow registers and send a frame of their
+ * own for them. A frame with a half written layer and a frame that was never
+ * requested by the compositor are both possible; off, the cursor goes through
+ * an ordinary atomic commit (one frame per commit, after the previous one).
+ */
+bool mtk_drm_cmd_async_cursor;
+module_param_named(cmd_async_cursor, mtk_drm_cmd_async_cursor, bool, 0644);
+MODULE_PARM_DESC(cmd_async_cursor,
+		 "Command mode: allow asynchronous cursor plane updates (default N)");
+
+/*
+ * DRM_CAP_SYNCOBJ on the KMS device. The sync object ioctls are implemented
+ * by the DRM core and need nothing from this driver, but compositors (Smithay:
+ * DrmCompositor::new, supports_fencing) take the capability as the condition
+ * for passing render fences as IN_FENCE_FD instead of blocking on the GPU in
+ * their main loop before each commit. On a system where the render device is
+ * separate from this display device the capability is what unlocks the
+ * asynchronous path. Read at module load.
+ */
+/*
+ * Measured on the Titan 2 (GTK4 frame probe): with DRIVER_SYNCOBJ
+ * the compositor passes IN_FENCE_FD instead of waiting for the GPU in its
+ * main thread, long frames per minute went from 17 to 3.
+ */
+static bool mtk_drm_syncobj = true;
+module_param_named(syncobj, mtk_drm_syncobj, bool, 0444);
+MODULE_PARM_DESC(syncobj, "Advertise DRIVER_SYNCOBJ on the KMS device (default Y; compositors then pass IN_FENCE_FD on every frame)");
 
 /*
  * As drm_atomic_helper_commit_tail_rpm(), but wait for the page flips
@@ -656,7 +693,8 @@ static void mtk_drm_kms_deinit(struct drm_device *drm)
 
 DEFINE_DRM_GEM_FOPS(mtk_drm_fops);
 
-static const struct drm_driver mtk_drm_driver = {
+/* not const: DRIVER_SYNCOBJ is added at module init (mtk_drm_syncobj) */
+static struct drm_driver mtk_drm_driver = {
 	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC,
 
 	DRM_GEM_DMA_DRIVER_OPS,
@@ -1345,6 +1383,9 @@ static struct platform_driver * const mtk_drm_drivers[] = {
 
 static int __init mtk_drm_init(void)
 {
+	if (mtk_drm_syncobj)
+		mtk_drm_driver.driver_features |= DRIVER_SYNCOBJ;
+
 	return platform_register_drivers(mtk_drm_drivers,
 					 ARRAY_SIZE(mtk_drm_drivers));
 }
