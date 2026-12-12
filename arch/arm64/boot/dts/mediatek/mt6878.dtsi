@@ -834,6 +834,120 @@
 				mode-rpmbpk = <0x8>;
 			};
 		};
+
+
+		/*
+		 * APU power controller, accessible in every APU state, the
+		 * mailbox of the APU RISC-V core with its RISC-V -> AP
+		 * interrupt, and the normal bank of the APU IOMMU (M4U) that
+		 * the RISC-V core's buffers go through. The driver touches
+		 * them only when userspace asks for a stage; the mailbox and
+		 * the M4U only after the APU has been woken and its clock
+		 * gates opened, never while it sleeps. Only the M4U normal
+		 * bank is described: banks 1 to 4 behind it belong to the
+		 * secure side, which sets up bank 4 and reads its fault on
+		 * firmware calls; only their interrupt lines are listed,
+		 * with the second mailbox, watchdog and CE exception lines,
+		 * all of them only counted.
+		 * No other APU block is described: they hang the bus while
+		 * the APU sleeps. The board adds the memory-region for the
+		 * RISC-V buffers and the M4U tables.
+		 */
+		apu_rpc: system-controller@190f0000 {
+			compatible = "mediatek,mt6878-apu-rpc";
+			reg = <0x190f0000 0x1000>, <0x190e1000 0x1000>,
+			      <0x19010000 0x1000>;
+			reg-names = "rpc", "mbox", "m4u";
+			interrupts = <GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 566 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 596 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 597 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 598 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 599 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 600 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 601 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "mbox0", "mbox1", "wdt", "ce-exp",
+					  "m4u0", "m4u1", "m4u2", "m4u3",
+					  "m4u4";
+			mediatek,spm = <&scpsys>;
+		};
+
+		/*
+		 * Set up and started by the firmware (BL31) on request only:
+		 * see the mtk_dvfsrc.mt6878_start module parameter. No
+		 * regulator or interconnect children yet; the only vote is
+		 * the driver's own software floor.
+		 */
+		dvfsrc: system-controller@1c00f000 {
+			compatible = "mediatek,mt6878-dvfsrc";
+			reg = <0x1c00f000 0x1000>;
+			mediatek,spm = <&scpsys>;
+		};
+		/*
+		 * SSPM, the power management microcontroller that runs the
+		 * SCMI platform firmware (started by the boot loader). The
+		 * kernel reaches it through the SCMI node under /firmware
+		 * (tinysys mailbox + the two shared SRAM blocks below); this
+		 * node names its shared mailbox SRAM and the reserved memory
+		 * of the platform init. Boards that enable it must set
+		 * memory-region to the LK SSPM carve-out explicitly: the
+		 * driver's fallback finds the "mediatek,sspm_ap-shared"
+		 * mblock in the live tree, which on this platform can name a
+		 * region inside the secure side.
+		 */
+		sspm: sspm@1c300000 {
+			compatible = "mediatek,mt6878-sspm";
+			reg = <0x1c300000 0x2c000>,
+			      <0x1c340000 0x10000>,
+			      <0x1c380000 0x80>;
+			reg-names = "sspm_base", "cfgreg", "mbox_share";
+			interrupts = <GIC_SPI 508 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "ipc";
+			/*
+			 * No memory-region phandle: the board deletes this file's
+			 * /reserved-memory and the boot loader adds the carveouts
+			 * at boot; the driver finds "mediatek,sspm_ap-shared" in
+			 * the live tree when the property is absent.
+			 */
+			status = "disabled";
+		};
+
+		sspm_sram_tx: sram@1c350000 {
+			compatible = "mmio-sram";
+			reg = <0x1c350000 0x80>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0x1c350000 0x80>;
+
+			scmi_tx_shmem: scmi-sram@0 {
+				compatible = "arm,scmi-shmem";
+				reg = <0 0x80>;
+			};
+		};
+
+		sspm_sram_rx: sram@1c360000 {
+			compatible = "mmio-sram";
+			reg = <0x1c360000 0x80>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0x1c360000 0x80>;
+
+			scmi_rx_shmem: scmi-sram@0 {
+				compatible = "arm,scmi-shmem";
+				reg = <0 0x80>;
+			};
+		};
+
+		tinysys_mbox: mailbox@1c351000 {
+			compatible = "mediatek,mt6878-tinysys-mbox";
+			reg = <0x1c351000 0x1000>,
+			      <0x1c361000 0x1000>;
+			interrupts = <GIC_SPI 509 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 510 IRQ_TYPE_LEVEL_HIGH 0>;
+			#mbox-cells = <1>;
+			status = "disabled";
+		};
 	};
 
 	timer {
@@ -843,6 +957,27 @@
 			     <GIC_PPI 14 IRQ_TYPE_LEVEL_LOW 0>,
 			     <GIC_PPI 11 IRQ_TYPE_LEVEL_LOW 0>,
 			     <GIC_PPI 10 IRQ_TYPE_LEVEL_LOW 0>;
+	};
+
+	firmware {
+		/*
+		 * SCMI to the SSPM platform firmware ("mtk:mtk", protocol
+		 * 0x80 "tinysys" with the feature ids of the factory device
+		 * tree); mediatek,scmi-plt is the platform feature id.
+		 */
+		scmi: scmi {
+			compatible = "arm,scmi";
+			mboxes = <&tinysys_mbox 0>, <&tinysys_mbox 1>;
+			shmem = <&scmi_tx_shmem>, <&scmi_rx_shmem>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+
+			scmi_tinysys: protocol@80 {
+				reg = <0x80>;
+				mediatek,scmi-plt = <7>;
+			};
+		};
 	};
 
 	reserved-memory {
