@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Titan 2 Elite: mediatek-drm on the main panel instead of simplefb and the
+ * boot loader frame trigger. The display path is the one the boot loader
+ * programmed (OVL0_2L, splitter, DSC encoder, DSI0, mutex 0) and the DISP
+ * power domain stays as the boot loader left it (on). OVL reads physical
+ * addresses: the boot loader leaves the display larb ports in bypass, so
+ * scanout buffers come from CMA below 4 GiB.
+ *
+ * Nodes after the MT6878 display description of github.com/Serlk/titan2-linux.
+ */
+
+/ {
+	reserved-memory {
+		/*
+		 * Scanout buffers of mediatek-drm (fbdev, dumb buffers): the OVL
+		 * reads physical addresses and LK leaves the display larb ports
+		 * in bypass. A device pool keeps the out-of-tree modules ABI
+		 * (no DMA_CMA).
+		 */
+		disp_ovl_pool: ovl-dma-pool@f2000000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xf2000000 0x0 0x6000000>;
+			no-map;
+		};
+	};
+};
+
+&soc {
+	mipi_tx0: dsi-phy@11e50000 {
+		compatible = "mediatek,mt6878-mipi-tx";
+		reg = <0x11e50000 0x1000>;
+		clocks = <&clk26m>;
+		#clock-cells = <0>;
+		#phy-cells = <0>;
+		/* the DSC stream needs a lane rate of its own */
+		mediatek,dsi-pll-reprogram;
+		clock-output-names = "mipi_tx0_pll";
+	};
+
+	mmsys: syscon@14000000 {
+		compatible = "mediatek,mt6878-mmsys", "syscon";
+		reg = <0x14000000 0x1000>;
+		#clock-cells = <1>;
+		/* command mode: start frames and vblanks on the panel TE */
+		mediatek,command-mode-te-sync;
+	};
+
+	disp_mutex0: mutex@14001000 {
+		compatible = "mediatek,mt6878-disp-mutex";
+		reg = <0x14001000 0x1000>;
+		interrupts = <GIC_SPI 303 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_MUTEX0>;
+	};
+
+	disp_ovl0_2l: ovl@14002000 {
+		compatible = "mediatek,mt6878-disp-ovl-2l",
+			     "mediatek,mt8192-disp-ovl-2l";
+		reg = <0x14002000 0x1000>;
+		interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_OVL0_2L>;
+		/* no IOMMU on this path: 34-bit DMA mask, pool below */
+		mediatek,ovl-34bit-address;
+		memory-region = <&disp_ovl_pool>;
+	};
+
+	disp_dsc_wrap0: syscon@14019000 {
+		compatible = "mediatek,mt6878-disp-dsc-wrap", "syscon";
+		reg = <0x14019000 0x1000>;
+	};
+
+	dsi0: dsi@1401a000 {
+		compatible = "mediatek,mt6878-dsi", "mediatek,mt8186-dsi";
+		reg = <0x1401a000 0x1000>;
+		interrupts = <GIC_SPI 328 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_DSI0>,
+			 <&mmsys CLK_MM_DSI0>,
+			 <&mipi_tx0>,
+			 <&mmsys CLK_MM_DISP_DSC_WRAP0>;
+		clock-names = "engine", "digital", "hs", "dsc";
+		phys = <&mipi_tx0>;
+		phy-names = "dphy";
+		mediatek,dsc-wrap = <&disp_dsc_wrap0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&dsi0_te_pins>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		panel@0 {
+			compatible = "unihertz,titan2e-main-panel";
+			reg = <0>;
+			reset-gpios = <&pio 90 GPIO_ACTIVE_LOW>;
+
+			port {
+				panel_in: endpoint {
+					remote-endpoint = <&dsi0_out>;
+				};
+			};
+		};
+
+		port {
+			dsi0_out: endpoint {
+				remote-endpoint = <&panel_in>;
+			};
+		};
+	};
+};
+
+&pio {
+	dsi0_te_pins: dsi0-te-pins {
+		pins-te {
+			pinmux = <PINMUX_GPIO89__FUNC_DSI_TE>;
+			input-enable;
+		};
+	};
+};
