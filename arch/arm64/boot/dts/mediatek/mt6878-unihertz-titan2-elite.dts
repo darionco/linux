@@ -547,8 +547,8 @@
 		reset-gpios = <&pio 53 GPIO_ACTIVE_LOW>;
 		awinic,row-mask = <0x01ff>;
 		awinic,col-mask = <0xfe00>;
-		/* alt and fn give the symbols printed on the keys (the stock layout). */
-		linux,layer-keys = <KEY_LEFTALT KEY_FN>;
+		/* alt gives the printed symbols; fn is a key of its own, as on stock. */
+		linux,layer-keys = <KEY_LEFTALT>;
 		linux,layer-keymap = <
 			KEY_Q KEY_0  KEY_W KEY_1  KEY_E KEY_2  KEY_R KEY_3
 			KEY_T (0x10000 | KEY_9)  KEY_Y (0x10000 | KEY_0)
