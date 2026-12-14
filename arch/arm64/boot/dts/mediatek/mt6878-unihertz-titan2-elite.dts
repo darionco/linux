@@ -622,6 +622,20 @@
 	};
 };
 
+&i2c2 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	trackpad@5b {
+		compatible = "hynitron,cst76xx";
+		reg = <0x5b>;
+		interrupts-extended = <&pio 75 IRQ_TYPE_EDGE_FALLING>;
+		power-gpios = <&pio 59 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&pio 4 GPIO_ACTIVE_LOW>;
+	};
+};
+
 &i2c4 {
 	#address-cells = <1>;
 	#size-cells = <0>;
