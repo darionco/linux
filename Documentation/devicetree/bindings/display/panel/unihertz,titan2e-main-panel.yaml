@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/unihertz,titan2e-main-panel.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Unihertz Titan 2 Elite main display panel (Visionox VTDR6130A)
+
+maintainers:
+  - Dario Segura <darionco.dev@gmail.com>
+
+description: |
+  The main display of the Unihertz Titan 2 Elite: a 1080x1200 AMOLED on a
+  4-lane MIPI DSI link in command mode, fed with a DSC 1.1 compressed
+  video stream and with a tearing-effect output wired to the DSI host
+  (its pins belong to the host node). Brightness is the panel's own 12-bit
+  DCS brightness, and the refresh rates 60, 90 and 120 Hz are selected
+  with DCS 0x6c; the TE output follows the selected rate.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: unihertz,titan2e-main-panel
+
+  reg:
+    maxItems: 1
+    description: DSI virtual channel used by the panel
+
+  reset-gpios:
+    maxItems: 1
+    description: |
+      Panel reset, active low. The boot loader brings the panel out of
+      reset and shows its start-up picture; the driver takes that panel
+      over when the line is released at probe.
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "unihertz,titan2e-main-panel";
+            reg = <0>;
+            reset-gpios = <&pio 90 GPIO_ACTIVE_LOW>;
+        };
+    };
