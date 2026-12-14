@@ -240,6 +240,11 @@
 				linux,keycodes = <KEY_POWER>;
 			};
 
+			/* The programmable key. */
+			home {
+				linux,keycodes = <KEY_PROG1>;
+			};
+
 			/* The keyboard's left shift is wired to the PMIC's second home key. */
 			home2 {
 				linux,keycodes = <KEY_LEFTSHIFT>;
@@ -547,7 +552,7 @@
 		linux,layer-keymap = <
 			KEY_Q KEY_0  KEY_W KEY_1  KEY_E KEY_2  KEY_R KEY_3
 			KEY_T (0x10000 | KEY_9)  KEY_Y (0x10000 | KEY_0)
-			KEY_U KEY_MINUS  KEY_I (0x10000 | KEY_MINUS)
+			KEY_U (0x10000 | KEY_MINUS)  KEY_I KEY_MINUS
 			KEY_O (0x10000 | KEY_EQUAL)  KEY_P (0x10000 | KEY_2)
 			KEY_A (0x10000 | KEY_8)  KEY_S KEY_4  KEY_D KEY_5  KEY_F KEY_6
 			KEY_G KEY_SLASH  KEY_H (0x10000 | KEY_SEMICOLON)  KEY_J (0x10000 | KEY_3)
