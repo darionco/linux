@@ -7,6 +7,8 @@
 #include <linux/clk.h>
 #include <linux/component.h>
 #include <linux/iopoll.h>
+#include <linux/mfd/syscon.h>
+#include <linux/regmap.h>
 #include <linux/irq.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
@@ -21,6 +23,7 @@
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_bridge.h>
 #include <drm/drm_bridge_connector.h>
+#include <drm/display/drm_dsc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_of.h>
 #include <drm/drm_panel.h>
@@ -312,6 +315,20 @@ struct mtk_dsi {
 	u32 data_rate;
 	/* lane bit rate requested by the peripheral (hs_rate), 0 if none */
 	unsigned long hs_rate;
+	/*
+	 * DSC: the panel takes compressed pixels. The DSC encoder between the
+	 * pipe and DSI is left as the boot loader configured it; its registers
+	 * are saved at probe and written back after every power up, and the
+	 * pixel stream size registers of DSI keep their boot values. Without
+	 * that state (dsc_regs_valid) a panel with DSC is refused.
+	 */
+	struct drm_dsc_config *dsc;
+	struct regmap *dsc_wrap;
+	struct clk *dsc_clk;
+	u32 dsc_regs[64];
+	bool dsc_regs_valid;
+	/* DSI pixel stream setup for the compressed stream, as the boot loader left it */
+	u32 dsc_psctrl, dsc_size_con, dsc_vact_nl;
 
 	/* D-PHY timings found at probe, valid for boot_rate */
 	u32 boot_timcon[4];
@@ -859,6 +876,13 @@ static void mtk_dsi_config_cmd_mode(struct mtk_dsi *dsi)
 
 	mtk_dsi_cmd_mode_frame_setup(dsi);
 
+	if (dsi->dsc) {
+		writel(dsi->dsc_vact_nl, dsi->regs + DSI_VACT_NL);
+		writel(dsi->dsc_size_con, dsi->regs + DSI_SIZE_CON);
+		writel(dsi->dsc_psctrl, dsi->regs + DSI_PSCTRL);
+		return;
+	}
+
 	writel(FIELD_PREP(VACT_NL, vm->vactive), dsi->regs + DSI_VACT_NL);
 
 	if (dsi->driver_data->has_size_ctl)
@@ -1089,6 +1113,63 @@ static void mtk_dsi_release_boot_clks(struct mtk_dsi *dsi)
 	dsi->boot_clks_held = false;
 }
 
+/*
+ * The encoder and the pixel stream setup belong together: both are kept only
+ * if the encoder is on and DSI is set up for its output. The DSI registers
+ * can be read only with the DSI clocks running, which nothing guarantees at
+ * probe (they are off after an earlier unbind).
+ */
+static int mtk_dsi_dsc_save(struct mtk_dsi *dsi)
+{
+	unsigned int i;
+	int ret;
+
+	if (!dsi->dsc_wrap)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(dsi->dsc_regs); i++) {
+		ret = regmap_read(dsi->dsc_wrap, 4 * i, &dsi->dsc_regs[i]);
+		if (ret)
+			return ret;
+	}
+
+	ret = clk_prepare_enable(dsi->engine_clk);
+	if (ret)
+		return ret;
+	ret = clk_prepare_enable(dsi->digital_clk);
+	if (ret) {
+		clk_disable_unprepare(dsi->engine_clk);
+		return ret;
+	}
+
+	dsi->dsc_psctrl = readl(dsi->regs + DSI_PSCTRL);
+	dsi->dsc_size_con = readl(dsi->regs + DSI_SIZE_CON);
+	dsi->dsc_vact_nl = readl(dsi->regs + DSI_VACT_NL);
+
+	clk_disable_unprepare(dsi->digital_clk);
+	clk_disable_unprepare(dsi->engine_clk);
+
+	dsi->dsc_regs_valid = (dsi->dsc_regs[0] & BIT(0)) &&
+			      dsi->dsc_psctrl && dsi->dsc_size_con;
+	dev_dbg(dsi->dev, "DSC encoder at probe: CON %08x, pixel stream %08x size %08x lines %08x\n",
+		dsi->dsc_regs[0], dsi->dsc_psctrl, dsi->dsc_size_con,
+		dsi->dsc_vact_nl);
+
+	return 0;
+}
+
+/* The control register last: it enables the encoder. */
+static void mtk_dsi_dsc_restore(struct mtk_dsi *dsi)
+{
+	unsigned int i;
+
+	if (!dsi->dsc_regs_valid)
+		return;
+	for (i = 1; i < ARRAY_SIZE(dsi->dsc_regs); i++)
+		regmap_write(dsi->dsc_wrap, 4 * i, dsi->dsc_regs[i]);
+	regmap_write(dsi->dsc_wrap, 0, dsi->dsc_regs[0]);
+}
+
 static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 {
 	struct device *dev = dsi->host.dev;
@@ -1105,6 +1186,8 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 		return ret;
 	}
 	bit_per_pixel = ret;
+	if (dsi->dsc)
+		bit_per_pixel = dsi->dsc->bits_per_pixel >> 4;
 
 	dsi->data_rate = DIV_ROUND_UP_ULL(dsi->vm.pixelclock * bit_per_pixel,
 					  dsi->lanes);
@@ -1169,6 +1252,7 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 		dev_warn(dev, "enable does not read back (CON_CTRL %08x)\n",
 			 readl(dsi->regs + DSI_CON_CTRL));
 	mtk_dsi_phy_timconfig(dsi);
+	mtk_dsi_dsc_restore(dsi);
 	dsi->stuck_logged = false;
 	dsi->frames_started = 0;
 
@@ -1618,10 +1702,15 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
 	struct device *dev = host->dev;
 	int ret;
 
+	if (device->dsc && !dsi->dsc_regs_valid)
+		return dev_err_probe(dev, -ENODEV,
+				     "the panel needs DSC, but the boot loader left no DSC setup to use\n");
+
 	dsi->lanes = device->lanes;
 	dsi->format = device->format;
 	dsi->mode_flags = device->mode_flags;
 	dsi->hs_rate = device->hs_rate;
+	dsi->dsc = device->dsc;
 	dsi->next_bridge = devm_drm_of_get_bridge(dev, dev->of_node, 1, 0);
 	if (IS_ERR(dsi->next_bridge)) {
 		ret = PTR_ERR(dsi->next_bridge);
@@ -1924,6 +2013,15 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	if (IS_ERR(dsi->hs_clk))
 		return dev_err_probe(dev, PTR_ERR(dsi->hs_clk), "Failed to get hs clock\n");
 
+	dsi->dsc_clk = devm_clk_get_optional_enabled(dev, "dsc");
+	if (IS_ERR(dsi->dsc_clk))
+		return dev_err_probe(dev, PTR_ERR(dsi->dsc_clk), "Failed to get DSC clock\n");
+	dsi->dsc_wrap =
+		syscon_regmap_lookup_by_phandle_optional(dev->of_node, "mediatek,dsc-wrap");
+	if (IS_ERR(dsi->dsc_wrap))
+		return dev_err_probe(dev, PTR_ERR(dsi->dsc_wrap),
+				     "Failed to get the DSC encoder\n");
+
 	dsi->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(dsi->regs))
 		return dev_err_probe(dev, PTR_ERR(dsi->regs), "Failed to ioremap memory\n");
@@ -1945,6 +2043,9 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, dsi);
 
+	ret = mtk_dsi_dsc_save(dsi);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to read the DSC setup\n");
 	mtk_dsi_read_boot_state(dsi);
 
 	ret = mipi_dsi_host_register(&dsi->host);
