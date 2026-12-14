@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Carve-outs reserved by the Titan 2 Elite LK g72_dfl_tee_13be6e3_202610280133
+ * (firmware V02.00.06), as reported by the stock Android kernel on that LK
+ * ("OF: reserved mem" mblock-* entries). The built-in device tree ignores the
+ * bootloader tree, so every region the LK, TF-A, TEE or co-processors own must
+ * be reserved here as well; touching one from Linux is a synchronous external
+ * abort (e.g. mblock-23 tee-secmem now ends at 0x7fb00000, not 0x7f900000).
+ */
+
+/ {
+	reserved-memory {
+		lk-aee-debug-kinfo@48080000 {
+			reg = <0x0 0x48080000 0x0 0x00010000>;
+			no-map;
+		};
+		lk-pstore@48090000 {
+			reg = <0x0 0x48090000 0x0 0x000e0000>;
+			no-map;
+		};
+		lk-minirdump@48170000 {
+			reg = <0x0 0x48170000 0x0 0x00010000>;
+			no-map;
+		};
+		lk-crypto-hw@48401000 {
+			reg = <0x0 0x48401000 0x0 0x00001000>;
+			no-map;
+		};
+		lk-bl31-reserved@48800000 {
+			reg = <0x0 0x48800000 0x0 0x00200000>;
+			no-map;
+		};
+		lk-security-dice-common@6fffe000 {
+			reg = <0x0 0x6fffe000 0x0 0x00001000>;
+			no-map;
+		};
+		lk-tee-reserved@70000000 {
+			reg = <0x0 0x70000000 0x0 0x03c00000>;
+			no-map;
+		};
+		lk-aee-lk@7e000000 {
+			reg = <0x0 0x7e000000 0x0 0x00730000>;
+			no-map;
+		};
+		lk-me-gpueb-shared@7e8f0000 {
+			reg = <0x0 0x7e8f0000 0x0 0x00150000>;
+			no-map;
+		};
+		lk-me-gpumputab-pma@7ea40000 {
+			reg = <0x0 0x7ea40000 0x0 0x00600000>;
+			no-map;
+		};
+		lk-me-gpu-reserved@7f040000 {
+			reg = <0x0 0x7f040000 0x0 0x001c0000>;
+			no-map;
+		};
+		lk-tee-secmem@7f200000 {
+			reg = <0x0 0x7f200000 0x0 0x00900000>;
+			no-map;
+		};
+		lk-sspm-reserved@7fbb0000 {
+			reg = <0x0 0x7fbb0000 0x0 0x00250000>;
+			no-map;
+		};
+		lk-sspm-ap-shared@7fe20000 {
+			reg = <0x0 0x7fe20000 0x0 0x00110000>;
+			no-map;
+		};
+		lk-mcupm-reserved@7ff30000 {
+			reg = <0x0 0x7ff30000 0x0 0x000c0000>;
+			no-map;
+		};
+		lk-emi-mbist-buf@7ffff000 {
+			reg = <0x0 0x7ffff000 0x0 0x00001000>;
+			no-map;
+		};
+		lk-mm-ccu-reserved@80000000 {
+			reg = <0x0 0x80000000 0x0 0x00100000>;
+			no-map;
+		};
+		lk-consys-emi-reserved@89e00000 {
+			reg = <0x0 0x89e00000 0x0 0x00d00000>;
+			no-map;
+		};
+		lk-shared-dma-pool-wifi-reserve-memory-dma@8ab00000 {
+			reg = <0x0 0x8ab00000 0x0 0x01400000>;
+			no-map;
+		};
+		lk-consys-scp-emi-reserved@8bf00000 {
+			reg = <0x0 0x8bf00000 0x0 0x00020000>;
+			no-map;
+		};
+		lk-ap-md-c-smem@8c000000 {
+			reg = <0x0 0x8c000000 0x0 0x01960000>;
+			no-map;
+		};
+		lk-ap-md-nc-smem@8e000000 {
+			reg = <0x0 0x8e000000 0x0 0x00130000>;
+			no-map;
+		};
+		lk-reserve-memory-scp-share@8f000000 {
+			reg = <0x0 0x8f000000 0x0 0x003a0000>;
+			no-map;
+		};
+		lk-apu-sapu-apurvgzctrlshm@8f600000 {
+			reg = <0x0 0x8f600000 0x0 0x00100000>;
+			no-map;
+		};
+		lk-apu-apusys-rv-aee-coredump@8f7a0000 {
+			reg = <0x0 0x8f7a0000 0x0 0x00260000>;
+			no-map;
+		};
+		lk-apu-apusys-rv-secure@8fa00000 {
+			reg = <0x0 0x8fa00000 0x0 0x00600000>;
+			no-map;
+		};
+		lk-adsp-shared-reserved@9e000000 {
+			reg = <0x0 0x9e000000 0x0 0x00b70000>;
+			no-map;
+		};
+		lk-debug-met-res-ram@9f3ff000 {
+			reg = <0x0 0x9f3ff000 0x0 0x00c00000>;
+			no-map;
+		};
+		lk-scp-reserved@b8000000 {
+			reg = <0x0 0xb8000000 0x0 0x02300000>;
+			no-map;
+		};
+		lk-me-vcp-reserved@bf600000 {
+			reg = <0x0 0xbf600000 0x0 0x00800000>;
+			no-map;
+		};
+		lk-atf-log-reserved@bfe00000 {
+			reg = <0x0 0xbfe00000 0x0 0x00190000>;
+			no-map;
+		};
+		lk-ccci-tag-mem@bfff0000 {
+			reg = <0x0 0xbfff0000 0x0 0x00010000>;
+			no-map;
+		};
+		lk-md-mem-usage@d0000000 {
+			reg = <0x0 0xd0000000 0x0 0x03cf0000>;
+			no-map;
+		};
+		lk-md-mem-usage@d3d00000 {
+			reg = <0x0 0xd3d00000 0x0 0x00250000>;
+			no-map;
+		};
+		lk-md-mem-usage@d4000000 {
+			reg = <0x0 0xd4000000 0x0 0x06e10000>;
+			no-map;
+		};
+		lk-md-mem-usage@ed780000 {
+			reg = <0x0 0xed780000 0x0 0x00880000>;
+			no-map;
+		};
+		lk-platform-debug-dfdmcu-dump@fa000000 {
+			reg = <0x0 0xfa000000 0x0 0x00100000>;
+			no-map;
+		};
+		lk-platform-debug-dfdsoc-dump@fac00000 {
+			reg = <0x0 0xfac00000 0x0 0x00200000>;
+			no-map;
+		};
+		lk-platform-mtksmmu-protpgd@fae00000 {
+			reg = <0x0 0xfae00000 0x0 0x04200000>;
+			no-map;
+		};
+		lk-framebuffer@ff0cf000 {
+			reg = <0x0 0xff0cf000 0x0 0x00f30000>;
+			no-map;
+		};
+		lk-dramc-rk0@1bfffe000 {
+			reg = <0x1 0xbfffe000 0x0 0x00002000>;
+			no-map;
+		};
+		lk-gz-log@33d600000 {
+			reg = <0x3 0x3d600000 0x0 0x00041000>;
+			no-map;
+		};
+		lk-unmap2@33d800000 {
+			reg = <0x3 0x3d800000 0x0 0x00200000>;
+			no-map;
+		};
+		lk-gz@33dc00000 {
+			reg = <0x3 0x3dc00000 0x0 0x02200000>;
+			no-map;
+		};
+		lk-me-cmdq-reserved@33fe00000 {
+			reg = <0x3 0x3fe00000 0x0 0x00100000>;
+			no-map;
+		};
+		lk-log-store@33ffbe000 {
+			reg = <0x3 0x3ffbe000 0x0 0x00040000>;
+			no-map;
+		};
+		lk-dramc-rk1@33fffe000 {
+			reg = <0x3 0x3fffe000 0x0 0x00002000>;
+			no-map;
+		};
+	};
+};
