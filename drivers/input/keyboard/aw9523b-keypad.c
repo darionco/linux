@@ -161,11 +161,11 @@ static void aw9523b_report(struct aw9523b_keypad *kp, unsigned int code, bool do
 		kp->sent[code] = out;
 		if (out & AW9523_LAYER_SHIFT)
 			input_report_key(input, KEY_LEFTSHIFT, 1);
-		input_report_key(input, out & KEY_MAX, 1);
+		input_report_key(input, out & ~AW9523_LAYER_SHIFT, 1);
 	} else {
 		out = kp->sent[code] ? kp->sent[code] : keycode;
 		kp->sent[code] = 0;
-		input_report_key(input, out & KEY_MAX, 0);
+		input_report_key(input, out & ~AW9523_LAYER_SHIFT, 0);
 		if (out & AW9523_LAYER_SHIFT)
 			input_report_key(input, KEY_LEFTSHIFT, 0);
 	}
@@ -196,7 +196,7 @@ static int aw9523b_parse_layer(struct aw9523b_keypad *kp, struct device *dev)
 
 		if ((to & ~AW9523_LAYER_SHIFT) >= KEY_MAX)
 			return dev_err_probe(dev, -EINVAL, "bad layer key %u\n", to);
-		input_set_capability(kp->input, EV_KEY, to & KEY_MAX);
+		input_set_capability(kp->input, EV_KEY, to & ~AW9523_LAYER_SHIFT);
 	}
 	input_set_capability(kp->input, EV_KEY, KEY_LEFTSHIFT);
 	return 0;
