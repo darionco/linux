@@ -12118,6 +12118,13 @@ F:	include/uapi/linux/hyperv.h
 F:	net/vmw_vsock/hyperv_transport.c
 F:	tools/hv/
 
+HYNITRON CST76XX I2C TRACKPAD DRIVER
+M:	Dario Segura <darionco.dev@gmail.com>
+L:	linux-input@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/input/touchscreen/hynitron,cst76xx.yaml
+F:	drivers/input/mouse/hynitron-cst76xx.c
+
 HYPERBUS SUPPORT
 M:	Vignesh Raghavendra <vigneshr@ti.com>
 R:	Tudor Ambarus <tudor.ambarus@linaro.org>
