@@ -775,3 +775,7 @@
 	};
 };
 #include "mt6878-unihertz-titan2-elite-lk-v020006.dtsi"
+
+&watchdog {
+	compatible = "mediatek,mt6878-wdt", "mediatek,mt6589-wdt", "syscon", "simple-mfd";
+};
