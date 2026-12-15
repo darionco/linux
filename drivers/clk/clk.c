@@ -10,6 +10,7 @@
 #include <linux/clkdev.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
+#include <linux/ctype.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/hashtable.h>
@@ -1556,6 +1557,289 @@ static int __init clk_disable_unused(void)
 	return 0;
 }
 late_initcall_sync(clk_disable_unused);
+
+/*
+ * System sleep with clk_ignore_unused: the boot loader's clocks that no
+ * driver holds stay on for good, and some of them keep resource requests to
+ * the SoC power manager (MediaTek SPM: its "cg_check" watches the infra
+ * clock gates) through the sleep. clk_sleep_gate_unused() gates, for one
+ * sleep, what clk_disable_unused() would have gated, restricted to clocks
+ * whose names start with one of @prefixes; clk_sleep_ungate_unused() opens
+ * exactly those again. Only gates are touched (no unprepare, no runtime PM
+ * providers, nothing critical or marked CLK_IGNORE_UNUSED); the caller picks
+ * prefixes of always-on providers, as .is_enabled is read.
+ *
+ * A gate with CLK_OPS_PARENT_ENABLE is read and switched with its parent
+ * prepared and enabled, as clk_disable_unused() does. Its parent is left in
+ * the hardware state it was found in: an unused parent gate the boot loader
+ * left open is opened again after the access, so only the listed gates
+ * change for the sleep.
+ */
+#define CLK_SLEEP_GATED_MAX	256
+static struct clk_core *clk_sleep_gated[CLK_SLEEP_GATED_MAX];
+static unsigned int clk_sleep_ngated;
+
+/*
+ * @name starts with one of the comma separated prefixes of @list. Blanks
+ * around a prefix are ignored ("echo a,b > parameter" appends a newline).
+ */
+static bool clk_sleep_name_match(const char *name, const char *list)
+{
+	const char *p = list;
+
+	while (p && *p) {
+		const char *end = strchrnul(p, ',');
+		const char *e = end;
+
+		p = skip_spaces(p);
+		while (e > p && isspace(e[-1]))
+			e--;
+		if (e > p && !strncmp(name, p, e - p))
+			return true;
+		p = *end ? end + 1 : NULL;
+	}
+	return false;
+}
+
+/*
+ * Prepare and enable the parent of a CLK_OPS_PARENT_ENABLE clock for an
+ * access to it. *@was_on: the parent was unused (enable count 0) but running
+ * in hardware, to be opened again by clk_sleep_parent_put().
+ */
+static int clk_sleep_parent_get(struct clk_core *core, bool *was_on)
+{
+	struct clk_core *parent = core->parent;
+
+	lockdep_assert_held(&prepare_lock);
+
+	*was_on = false;
+	if (!(core->flags & CLK_OPS_PARENT_ENABLE))
+		return 0;
+	if (!parent)
+		return -ENOENT;
+	if (!parent->enable_count && !parent->rpm_enabled &&
+	    !(parent->flags & CLK_OPS_PARENT_ENABLE) &&
+	    parent->ops->enable && parent->ops->is_enabled)
+		*was_on = parent->ops->is_enabled(parent->hw);
+	return clk_core_prepare_enable(parent);
+}
+
+static void clk_sleep_parent_put(struct clk_core *core, bool was_on)
+{
+	struct clk_core *parent = core->parent;
+	unsigned long flags;
+
+	if (!(core->flags & CLK_OPS_PARENT_ENABLE))
+		return;
+	clk_core_disable_unprepare(parent);
+	if (was_on && !parent->enable_count) {
+		flags = clk_enable_lock();
+		parent->ops->enable(parent->hw);
+		clk_enable_unlock(flags);
+	}
+}
+
+static void clk_sleep_gate_subtree(struct clk_core *core, const char *prefixes,
+				   const char *exclude)
+{
+	struct clk_core *child;
+	unsigned long flags;
+	bool was_on;
+
+	lockdep_assert_held(&prepare_lock);
+
+	hlist_for_each_entry(child, &core->children, child_node)
+		clk_sleep_gate_subtree(child, prefixes, exclude);
+
+	if (clk_sleep_ngated >= CLK_SLEEP_GATED_MAX)
+		return;
+	if (core->enable_count || core->rpm_enabled || !core->ops->disable ||
+	    !core->ops->enable || !core->ops->is_enabled ||
+	    core->flags & (CLK_IGNORE_UNUSED | CLK_IS_CRITICAL))
+		return;
+	if (!clk_sleep_name_match(core->name, prefixes) ||
+	    (exclude && clk_sleep_name_match(core->name, exclude)))
+		return;
+	if (clk_sleep_parent_get(core, &was_on))
+		return;
+
+	flags = clk_enable_lock();
+	if (!core->enable_count && core->ops->is_enabled(core->hw)) {
+		core->ops->disable(core->hw);
+		clk_sleep_gated[clk_sleep_ngated++] = core;
+	}
+	clk_enable_unlock(flags);
+
+	clk_sleep_parent_put(core, was_on);
+}
+
+/**
+ * clk_sleep_gate_unused() - gate the unused clocks left on, for a sleep
+ * @prefixes: comma separated clock name prefixes to consider
+ * @exclude: comma separated name prefixes to leave alone, or NULL
+ * @log: buffer for the names of the gated clocks, or NULL
+ * @len: size of @log
+ *
+ * Context: process context, from the system sleep path.
+ * Return: the number of clocks gated.
+ */
+unsigned int clk_sleep_gate_unused(const char *prefixes, const char *exclude,
+				   char *log, size_t len)
+{
+	struct clk_core *core;
+	unsigned int i;
+	size_t n = 0;
+
+	if (!prefixes || !*prefixes)
+		return 0;
+
+	clk_prepare_lock();
+	clk_sleep_ngated = 0;
+	hlist_for_each_entry(core, &clk_root_list, child_node)
+		clk_sleep_gate_subtree(core, prefixes, exclude);
+	hlist_for_each_entry(core, &clk_orphan_list, child_node)
+		clk_sleep_gate_subtree(core, prefixes, exclude);
+	clk_prepare_unlock();
+
+	if (log && len) {
+		log[0] = '\0';
+		for (i = 0; i < clk_sleep_ngated; i++)
+			n += scnprintf(log + n, len - n, "%s%s", i ? " " : "",
+				       clk_sleep_gated[i]->name);
+	}
+	return clk_sleep_ngated;
+}
+EXPORT_SYMBOL_GPL(clk_sleep_gate_unused);
+
+/**
+ * clk_sleep_ungate_unused() - open what clk_sleep_gate_unused() gated
+ *
+ * Context: process context, from the system sleep path.
+ */
+void clk_sleep_ungate_unused(void)
+{
+	unsigned long flags;
+	bool was_on;
+
+	clk_prepare_lock();
+	while (clk_sleep_ngated) {
+		struct clk_core *core = clk_sleep_gated[--clk_sleep_ngated];
+
+		if (clk_sleep_parent_get(core, &was_on)) {
+			pr_warn("clk: %s: parent not available, left gated after the sleep\n",
+				core->name);
+			continue;
+		}
+		flags = clk_enable_lock();
+		core->ops->enable(core->hw);
+		clk_enable_unlock(flags);
+		clk_sleep_parent_put(core, was_on);
+	}
+	clk_prepare_unlock();
+}
+EXPORT_SYMBOL_GPL(clk_sleep_ungate_unused);
+
+/*
+ * The same for prepare-only clocks (PLLs: .prepare and .unprepare, no
+ * .enable): clk_sleep_unprepare_unused() unprepares, for one sleep, those
+ * clk_disable_unused() would have unprepared (prepare count 0, prepared in
+ * hardware), restricted to @prefixes; clk_sleep_reprepare_unused() prepares
+ * exactly those again, parents first. Critical clocks, CLK_IGNORE_UNUSED
+ * clocks and runtime PM providers are never touched.
+ */
+#define CLK_SLEEP_UNPREPARED_MAX	32
+static struct clk_core *clk_sleep_unprepared[CLK_SLEEP_UNPREPARED_MAX];
+static unsigned int clk_sleep_nunprepared;
+
+static void clk_sleep_unprepare_subtree(struct clk_core *core,
+					const char *prefixes)
+{
+	struct clk_core *child;
+
+	lockdep_assert_held(&prepare_lock);
+
+	hlist_for_each_entry(child, &core->children, child_node)
+		clk_sleep_unprepare_subtree(child, prefixes);
+
+	if (clk_sleep_nunprepared >= CLK_SLEEP_UNPREPARED_MAX)
+		return;
+	if (core->prepare_count || core->rpm_enabled || core->ops->enable ||
+	    !core->ops->prepare || !core->ops->unprepare ||
+	    !core->ops->is_prepared ||
+	    core->flags & (CLK_IGNORE_UNUSED | CLK_IS_CRITICAL))
+		return;
+	if (!clk_sleep_name_match(core->name, prefixes))
+		return;
+	if (!core->ops->is_prepared(core->hw))
+		return;
+
+	trace_clk_unprepare(core);
+	core->ops->unprepare(core->hw);
+	trace_clk_unprepare_complete(core);
+	clk_sleep_unprepared[clk_sleep_nunprepared++] = core;
+}
+
+/**
+ * clk_sleep_unprepare_unused() - unprepare the unused PLLs left on, for a sleep
+ * @prefixes: comma separated clock name prefixes to consider
+ * @log: buffer for the names of the unprepared clocks, or NULL
+ * @len: size of @log
+ *
+ * Context: process context, from the system sleep path.
+ * Return: the number of clocks unprepared.
+ */
+unsigned int clk_sleep_unprepare_unused(const char *prefixes, char *log,
+					size_t len)
+{
+	struct clk_core *core;
+	unsigned int i;
+	size_t n = 0;
+
+	if (!prefixes || !*prefixes)
+		return 0;
+
+	clk_prepare_lock();
+	clk_sleep_nunprepared = 0;
+	hlist_for_each_entry(core, &clk_root_list, child_node)
+		clk_sleep_unprepare_subtree(core, prefixes);
+	hlist_for_each_entry(core, &clk_orphan_list, child_node)
+		clk_sleep_unprepare_subtree(core, prefixes);
+	clk_prepare_unlock();
+
+	if (log && len) {
+		log[0] = '\0';
+		for (i = 0; i < clk_sleep_nunprepared; i++)
+			n += scnprintf(log + n, len - n, "%s%s", i ? " " : "",
+				       clk_sleep_unprepared[i]->name);
+	}
+	return clk_sleep_nunprepared;
+}
+EXPORT_SYMBOL_GPL(clk_sleep_unprepare_unused);
+
+/**
+ * clk_sleep_reprepare_unused() - prepare what clk_sleep_unprepare_unused()
+ * unprepared
+ *
+ * Context: process context, from the system sleep path.
+ */
+void clk_sleep_reprepare_unused(void)
+{
+	clk_prepare_lock();
+	while (clk_sleep_nunprepared) {
+		struct clk_core *core =
+			clk_sleep_unprepared[--clk_sleep_nunprepared];
+		int ret;
+
+		trace_clk_prepare(core);
+		ret = core->ops->prepare(core->hw);
+		trace_clk_prepare_complete(core);
+		if (ret)
+			pr_warn("clk: %s: prepare after the sleep failed: %d\n",
+				core->name, ret);
+	}
+	clk_prepare_unlock();
+}
+EXPORT_SYMBOL_GPL(clk_sleep_reprepare_unused);
 
 static int clk_core_determine_round_nolock(struct clk_core *core,
 					   struct clk_rate_request *req)
