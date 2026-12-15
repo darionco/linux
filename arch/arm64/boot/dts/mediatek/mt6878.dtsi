@@ -781,7 +781,13 @@
 			compatible = "mediatek,mt6878-scpsys", "syscon", "simple-mfd";
 			reg = <0x1c001000 0x1000>;
 
-			/* System Power Manager; only the camera domains so far */
+			/* System Power Manager; the camera domains and the LPM */
+			lpm: low-power-manager {
+				compatible = "mediatek,mt6878-lpm";
+				interrupts = <GIC_SPI 499 IRQ_TYPE_LEVEL_HIGH 0>;
+				status = "disabled";
+			};
+
 			spm: power-controller {
 				compatible = "mediatek,mt6878-power-controller";
 				#address-cells = <1>;
