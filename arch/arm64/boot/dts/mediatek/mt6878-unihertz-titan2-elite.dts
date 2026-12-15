@@ -229,12 +229,19 @@
 		/* PMIF is already clocked by firmware; no MT6878 PMIF clocks modelled yet. */
 		clocks = <&clk26m>, <&clk26m>, <&clk26m>;
 		clock-names = "pmif_sys_ck", "pmif_tmr_ck", "spmimst_clk_mux";
+		interrupts-extended = <&pio 212 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "rcs";
+		interrupt-controller;
+		#interrupt-cells = <3>;
 		#address-cells = <2>;
 		#size-cells = <0>;
 
 		pmic@4 {
 			compatible = "mediatek,mt6363-keys";
 			reg = <0x4 SPMI_USID>;
+			interrupt-parent = <&spmi>;
+			interrupts = <0x4 0 IRQ_TYPE_LEVEL_HIGH>;
+			wakeup-source;
 
 			power {
 				linux,keycodes = <KEY_POWER>;
