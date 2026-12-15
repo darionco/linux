@@ -1698,5 +1698,9 @@ void clk_sleep_ungate_unused(void);
 unsigned int clk_sleep_unprepare_unused(const char *prefixes, char *log,
 					size_t len);
 void clk_sleep_reprepare_unused(void);
+int clk_sleep_hw_off(const char *name, bool ignore_children, char *busy,
+		     size_t len);
+int clk_sleep_hw_on(const char *name);
+void clk_sleep_hw_on_all(void);
 
 #endif /* CLK_PROVIDER_H */
