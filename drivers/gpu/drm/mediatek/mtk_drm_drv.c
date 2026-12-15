@@ -37,8 +37,76 @@
 #define DRIVER_MAJOR 1
 #define DRIVER_MINOR 0
 
+/*
+ * Read at module load only: DSI_INTEN and the vblank source of a command
+ * mode CRTC are set up when the output is enabled, and the interrupt handler
+ * reads the flag on every interrupt. Flipping it on a running output would
+ * leave the TE interrupt enabled but unacknowledged (Y -> N) or wait for a
+ * TE interrupt that is masked (N -> Y).
+ */
+bool mtk_drm_cmd_te_sync;
+module_param_named(cmd_te_sync, mtk_drm_cmd_te_sync, bool, 0444);
+MODULE_PARM_DESC(cmd_te_sync, "Command mode: trigger frames and vblank on panel TE");
+
+/*
+ * Asynchronous (cursor) plane updates write the layer registers of a
+ * command mode CRTC without the shadow registers and send a frame of their
+ * own for them. A frame with a half written layer and a frame that was never
+ * requested by the compositor are both possible; off, the cursor goes through
+ * an ordinary atomic commit (one frame per commit, after the previous one).
+ */
+bool mtk_drm_cmd_async_cursor;
+module_param_named(cmd_async_cursor, mtk_drm_cmd_async_cursor, bool, 0644);
+MODULE_PARM_DESC(cmd_async_cursor,
+		 "Command mode: allow asynchronous cursor plane updates (default N)");
+
+/*
+ * DRM_CAP_SYNCOBJ on the KMS device. The sync object ioctls are implemented
+ * by the DRM core and need nothing from this driver, but compositors (Smithay:
+ * DrmCompositor::new, supports_fencing) take the capability as the condition
+ * for passing render fences as IN_FENCE_FD instead of blocking on the GPU in
+ * their main loop before each commit. On a system where the render device is
+ * separate from this display device the capability is what unlocks the
+ * asynchronous path. Read at module load.
+ */
+/*
+ * Measured on the Titan 2 (GTK4 frame probe): with DRIVER_SYNCOBJ
+ * the compositor passes IN_FENCE_FD instead of waiting for the GPU in its
+ * main thread, long frames per minute went from 17 to 3.
+ */
+static bool mtk_drm_syncobj = true;
+module_param_named(syncobj, mtk_drm_syncobj, bool, 0444);
+MODULE_PARM_DESC(syncobj, "Advertise DRIVER_SYNCOBJ on the KMS device (default Y; compositors then pass IN_FENCE_FD on every frame)");
+
+/*
+ * As drm_atomic_helper_commit_tail_rpm(), but wait for the page flips
+ * instead of the next vblank: the CRTC completes a flip once the hardware
+ * has taken the new configuration. A command mode CRTC counts vblanks with
+ * a timer, so a vblank does not mean that the frame which still reads the
+ * old buffers has ended.
+ */
+static void mtk_drm_atomic_commit_tail(struct drm_atomic_commit *state)
+{
+	struct drm_device *dev = state->dev;
+
+	drm_atomic_helper_commit_modeset_disables(dev, state);
+
+	drm_atomic_helper_commit_modeset_enables(dev, state);
+
+	drm_atomic_helper_commit_planes(dev, state,
+					DRM_PLANE_COMMIT_ACTIVE_ONLY);
+
+	drm_atomic_helper_fake_vblank(state);
+
+	drm_atomic_helper_commit_hw_done(state);
+
+	drm_atomic_helper_wait_for_flip_done(dev, state);
+
+	drm_atomic_helper_cleanup_planes(dev, state);
+}
+
 static const struct drm_mode_config_helper_funcs mtk_drm_mode_config_helpers = {
-	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
+	.atomic_commit_tail = mtk_drm_atomic_commit_tail,
 };
 
 static struct drm_framebuffer *
@@ -47,8 +115,14 @@ mtk_drm_mode_fb_create(struct drm_device *dev,
 		       const struct drm_format_info *info,
 		       const struct drm_mode_fb_cmd2 *cmd)
 {
+	struct mtk_drm_private *priv = dev->dev_private;
+
 	if (info->num_planes != 1)
 		return ERR_PTR(-EINVAL);
+
+	/* front buffer rendering (fbdev, DIRTYFB) has to send frames */
+	if (priv->data->fb_dirty)
+		return drm_gem_fb_create_with_dirty(dev, file, info, cmd);
 
 	return drm_gem_fb_create(dev, file, info, cmd);
 }
@@ -119,6 +193,16 @@ static unsigned int mt8167_mtk_ddp_main[] = {
 	DDP_COMPONENT_GAMMA,
 	DDP_COMPONENT_DITHER0,
 	DDP_COMPONENT_RDMA0,
+	DDP_COMPONENT_DSI0,
+};
+
+/*
+ * The picture quality engines of MT6878 are not supported yet: frames go
+ * through them as the boot loader set them up (see mtk-mmsys), and only
+ * the overlay and the output are driven.
+ */
+static const unsigned int mt6878_mtk_ddp_main[] = {
+	DDP_COMPONENT_OVL_2L0,
 	DDP_COMPONENT_DSI0,
 };
 
@@ -265,6 +349,13 @@ static const struct mtk_mmsys_driver_data mt8167_mmsys_driver_data = {
 	.mmsys_dev_num = 1,
 };
 
+static const struct mtk_mmsys_driver_data mt6878_mmsys_driver_data = {
+	.main_path = mt6878_mtk_ddp_main,
+	.main_len = ARRAY_SIZE(mt6878_mtk_ddp_main),
+	.mmsys_dev_num = 1,
+	.fb_dirty = true,
+};
+
 static const struct mtk_mmsys_driver_data mt8173_mmsys_driver_data = {
 	.main_path = mt8173_mtk_ddp_main,
 	.main_len = ARRAY_SIZE(mt8173_mtk_ddp_main),
@@ -338,6 +429,8 @@ static const struct of_device_id mtk_drm_of_ids[] = {
 	  .data = &mt7623_mmsys_driver_data},
 	{ .compatible = "mediatek,mt2712-mmsys",
 	  .data = &mt2712_mmsys_driver_data},
+	{ .compatible = "mediatek,mt6878-mmsys",
+	  .data = &mt6878_mmsys_driver_data},
 	{ .compatible = "mediatek,mt8167-mmsys",
 	  .data = &mt8167_mmsys_driver_data},
 	{ .compatible = "mediatek,mt8173-mmsys",
@@ -600,7 +693,8 @@ static void mtk_drm_kms_deinit(struct drm_device *drm)
 
 DEFINE_DRM_GEM_FOPS(mtk_drm_fops);
 
-static const struct drm_driver mtk_drm_driver = {
+/* not const: DRIVER_SYNCOBJ is added at module init (mtk_drm_syncobj) */
+static struct drm_driver mtk_drm_driver = {
 	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC,
 
 	DRM_GEM_DMA_DRIVER_OPS,
@@ -741,6 +835,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
 	{ .compatible = "mediatek,mt2701-disp-mutex",
 	  .data = (void *)MTK_DISP_MUTEX },
 	{ .compatible = "mediatek,mt2712-disp-mutex",
+	  .data = (void *)MTK_DISP_MUTEX },
+	{ .compatible = "mediatek,mt6878-disp-mutex",
 	  .data = (void *)MTK_DISP_MUTEX },
 	{ .compatible = "mediatek,mt8167-disp-mutex",
 	  .data = (void *)MTK_DISP_MUTEX },
@@ -1287,6 +1383,9 @@ static struct platform_driver * const mtk_drm_drivers[] = {
 
 static int __init mtk_drm_init(void)
 {
+	if (mtk_drm_syncobj)
+		mtk_drm_driver.driver_features |= DRIVER_SYNCOBJ;
+
 	return platform_register_drivers(mtk_drm_drivers,
 					 ARRAY_SIZE(mtk_drm_drivers));
 }

@@ -14,6 +14,7 @@
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include "mt6878-unihertz-titan2-elite-resmem.dtsi"
+#include "mt6878-unihertz-titan2-elite-display.dtsi"
 
 / {
 	model = "Unihertz Titan 2 Elite";
@@ -152,7 +153,7 @@
 		};
 	};
 	chosen {
-		bootargs = "clk_ignore_unused pd_ignore_unused rdinit=/init loglevel=8 panic=5 softlockup_panic=1";
+		bootargs = "clk_ignore_unused pd_ignore_unused rdinit=/init loglevel=8 panic=5 softlockup_panic=1 mediatek_drm.ovl_addr34=1 mediatek_drm.cmd_te_sync=1 phy_mtk_mipi_dsi_drv.mt6878_pll_reprogram=1";
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
@@ -160,6 +161,7 @@
 		/* LK's boot framebuffer: mblock "framebuffer", 1080x1200 XRGB, 32-pixel aligned pitch. */
 		simplefb@ff0cf000 {
 			compatible = "simple-framebuffer";
+			status = "disabled";
 			connector-type = "dsi";
 			/* page flips at the panel refresh, from titan2e-dsi-kick */
 			luma,panel-vblank;
@@ -306,6 +308,7 @@
 	/* Bring-up: re-trigger the LK-configured OVL0 -> DSI0 path (command-mode panel). */
 	dsi-kick@1401a000 {
 		compatible = "unihertz,titan2e-dsi-kick";
+		status = "disabled";
 		reg = <0x1401a000 0x100>, <0x14001000 0x100>, <0x14002000 0x100>;
 		interrupts = <GIC_SPI 328 IRQ_TYPE_LEVEL_HIGH 0>;	/* DSI0: TE */
 		reset-gpios = <&pio 90 GPIO_ACTIVE_HIGH>;	/* VTDR6130A reset */

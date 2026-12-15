@@ -5,6 +5,7 @@
 
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
+#include <linux/iommu.h>
 #include <linux/mailbox_controller.h>
 #include <linux/of.h>
 #include <linux/pm_runtime.h>
@@ -43,6 +44,11 @@ struct mtk_crtc {
 	bool				enabled;
 
 	bool				pending_needs_vblank;
+	/* the output drives a command mode panel: frames are sent on request */
+	bool				cmd_mode;
+	bool				cmd_frame_armed;
+	/* TE edges at which an armed frame could not start (output busy) */
+	unsigned long			cmd_frames_deferred;
 	struct drm_pending_vblank_event	*event;
 
 	struct drm_plane		*planes;
@@ -111,7 +117,9 @@ static void mtk_drm_finish_page_flip(struct mtk_crtc *mtk_crtc)
 {
 	unsigned long flags;
 
-	drm_crtc_handle_vblank(&mtk_crtc->base);
+	/* in command mode the vblank timer counts vblanks, see enable_vblank */
+	if (!mtk_crtc->cmd_mode)
+		drm_crtc_handle_vblank(&mtk_crtc->base);
 
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	if (mtk_crtc->cmdq_client.chan)
@@ -338,6 +346,57 @@ ddp_cmdq_cb_out:
 }
 #endif
 
+/* Every layer of the CRTC off, without a plane enabled yet */
+static void mtk_crtc_layers_off(struct mtk_crtc *mtk_crtc)
+{
+	struct drm_crtc *crtc = &mtk_crtc->base;
+	int i;
+
+	for (i = 0; i < mtk_crtc->layer_nr; i++) {
+		struct drm_plane *plane = &mtk_crtc->planes[i];
+		struct mtk_plane_state *plane_state;
+		struct mtk_ddp_comp *comp;
+		unsigned int local_layer;
+
+		plane_state = to_mtk_plane_state(plane->state);
+
+		/* should not enable layer before crtc enabled */
+		plane_state->pending.enable = false;
+		comp = mtk_ddp_comp_for_plane(crtc, plane, &local_layer);
+		if (comp)
+			mtk_ddp_comp_layer_config(comp, local_layer,
+						  plane_state, NULL);
+	}
+}
+
+/*
+ * A display that reads through an IOMMU may need the translation of its
+ * larb ports turned on by the secure firmware before the path is written
+ * (MT6878: mtk_mmsys_disp_va_enable(); the boot loader leaves the ports in
+ * bypass, and a power cycle of the display domain resets them). The layers
+ * are switched off first: none of them may read the boot loader's physical
+ * address once the ports translate. In command mode the panel keeps the
+ * last frame it got until the first frame of this CRTC. The mmsys returns
+ * -EOPNOTSUPP where no such step exists.
+ */
+static int mtk_crtc_translation_enable(struct mtk_crtc *mtk_crtc)
+{
+	struct drm_device *dev = mtk_crtc->base.dev;
+	int ret;
+
+	if (!mtk_crtc->dma_dev || !device_iommu_mapped(mtk_crtc->dma_dev))
+		return 0;
+
+	mtk_crtc_layers_off(mtk_crtc);
+	ret = mtk_mmsys_disp_va_enable(mtk_crtc->mmsys_dev);
+	if (ret == -EOPNOTSUPP)
+		return 0;
+	if (ret)
+		drm_err(dev, "Display translation not enabled (%d), CRTC left off\n",
+			ret);
+	return ret;
+}
+
 static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 {
 	struct drm_crtc *crtc = &mtk_crtc->base;
@@ -389,6 +448,11 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 		goto err_mutex_unprepare;
 	}
 
+	/* before the path, the mutex, the components and the first frame */
+	ret = mtk_crtc_translation_enable(mtk_crtc);
+	if (ret)
+		goto err_clk_disable;
+
 	for (i = 0; i < mtk_crtc->ddp_comp_nr - 1; i++) {
 		if (!mtk_ddp_comp_connect(mtk_crtc->ddp_comp[i], mtk_crtc->mmsys_dev,
 					  mtk_crtc->ddp_comp[i + 1]->id))
@@ -401,7 +465,9 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 	}
 	if (!mtk_ddp_comp_add(mtk_crtc->ddp_comp[i], mtk_crtc->mutex))
 		mtk_mutex_add_comp(mtk_crtc->mutex, mtk_crtc->ddp_comp[i]->id);
-	mtk_mutex_enable(mtk_crtc->mutex);
+	/* in command mode the mutex is enabled for each frame */
+	if (!mtk_crtc->cmd_mode)
+		mtk_mutex_enable(mtk_crtc->mutex);
 
 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
 		struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
@@ -414,24 +480,12 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 	}
 
 	/* Initially configure all planes */
-	for (i = 0; i < mtk_crtc->layer_nr; i++) {
-		struct drm_plane *plane = &mtk_crtc->planes[i];
-		struct mtk_plane_state *plane_state;
-		struct mtk_ddp_comp *comp;
-		unsigned int local_layer;
-
-		plane_state = to_mtk_plane_state(plane->state);
-
-		/* should not enable layer before crtc enabled */
-		plane_state->pending.enable = false;
-		comp = mtk_ddp_comp_for_plane(crtc, plane, &local_layer);
-		if (comp)
-			mtk_ddp_comp_layer_config(comp, local_layer,
-						  plane_state, NULL);
-	}
+	mtk_crtc_layers_off(mtk_crtc);
 
 	return 0;
 
+err_clk_disable:
+	mtk_crtc_ddp_clk_disable(mtk_crtc);
 err_mutex_unprepare:
 	mtk_mutex_unprepare(mtk_crtc->mutex);
 err_pm_runtime_put:
@@ -555,6 +609,31 @@ static void mtk_crtc_ddp_config(struct drm_crtc *crtc,
 	}
 }
 
+/*
+ * Command mode: nothing is scanned out until a frame is requested, so the
+ * new configuration is written right away, while the output is idle, and
+ * one frame is sent. The output reports the end of the frame as the vblank
+ * of the CRTC, which completes the page flip.
+ */
+static void mtk_crtc_cmd_mode_frame(struct mtk_crtc *mtk_crtc)
+{
+	struct mtk_ddp_comp *output = mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1];
+
+	mtk_crtc_ddp_config(&mtk_crtc->base, NULL);
+	if (READ_ONCE(mtk_drm_cmd_te_sync)) {
+		unsigned long flags;
+
+		/* Registers are ready; the TE IRQ will kick mutex and DSI. */
+		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+		mtk_crtc->cmd_frame_armed = true;
+		spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+		return;
+	}
+
+	mtk_mutex_enable(mtk_crtc->mutex);
+	mtk_ddp_comp_trigger(output);
+}
+
 static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 {
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
@@ -567,6 +646,13 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 	unsigned long flags;
 
 	mutex_lock(&mtk_crtc->hw_lock);
+
+	/*
+	 * Command mode: let the frame in flight end first, its end must not
+	 * complete the page flip of this update.
+	 */
+	if (mtk_crtc->cmd_mode && mtk_crtc->enabled)
+		mtk_ddp_comp_wait_idle(mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1]);
 
 	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
 	mtk_crtc->config_updating = true;
@@ -637,6 +723,9 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 	mtk_crtc->config_updating = false;
 	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
 
+	if (mtk_crtc->cmd_mode && mtk_crtc->enabled)
+		mtk_crtc_cmd_mode_frame(mtk_crtc);
+
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 update_config_out:
 #endif
@@ -648,16 +737,60 @@ static void mtk_crtc_ddp_irq(void *data)
 	struct drm_crtc *crtc = data;
 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
+	unsigned long flags;
+
+	if (mtk_crtc->cmd_mode && READ_ONCE(mtk_drm_cmd_te_sync)) {
+		struct mtk_ddp_comp *output;
+
+		if (!mtk_crtc->enabled)
+			return;
+		/* This callback is the real TE edge, including idle refreshes. */
+		drm_crtc_handle_vblank(crtc);
+		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+		if (!mtk_crtc->config_updating && mtk_crtc->cmd_frame_armed) {
+			output = mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1];
+			/*
+			 * The update waited for the previous frame, but a DCS
+			 * command may be on the link: the frame then stays
+			 * armed for the next TE, and its flip is not reported
+			 * as done. The mutex is enabled only for a frame that
+			 * starts (its SOF pushes a frame into the pipeline).
+			 */
+			if (mtk_ddp_comp_busy(output)) {
+				mtk_crtc->cmd_frames_deferred++;
+				drm_dbg_vbl(crtc->dev, "TE: output busy, frame deferred (%lu)\n",
+					    mtk_crtc->cmd_frames_deferred);
+				goto te_done;
+			}
+			mtk_crtc->cmd_frame_armed = false;
+			mtk_mutex_enable(mtk_crtc->mutex);
+			if (mtk_ddp_comp_trigger(output)) {
+				/* should not happen after the check above */
+				mtk_crtc->cmd_frame_armed = true;
+				mtk_crtc->cmd_frames_deferred++;
+				goto te_done;
+			}
+			if (mtk_crtc->pending_needs_vblank) {
+				mtk_crtc_finish_page_flip(mtk_crtc);
+				mtk_crtc->pending_needs_vblank = false;
+			}
+		}
+te_done:
+		spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+		return;
+	}
 
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	struct drm_device *dev = mtk_crtc->base.dev;
-	if (!priv->data->shadow_register && !mtk_crtc->cmdq_client.chan)
+	/* in command mode the configuration is written with the frame request */
+	if (!priv->data->shadow_register && !mtk_crtc->cmdq_client.chan &&
+	    !mtk_crtc->cmd_mode)
 		mtk_crtc_ddp_config(crtc, NULL);
 	else if (mtk_crtc->cmdq_vblank_cnt > 0 && --mtk_crtc->cmdq_vblank_cnt == 0)
 		drm_err(dev, "mtk_crtc %d CMDQ execute command timeout!\n",
 			drm_crtc_index(&mtk_crtc->base));
 #else
-	if (!priv->data->shadow_register)
+	if (!priv->data->shadow_register && !mtk_crtc->cmd_mode)
 		mtk_crtc_ddp_config(crtc, NULL);
 #endif
 	mtk_drm_finish_page_flip(mtk_crtc);
@@ -668,6 +801,19 @@ static int mtk_crtc_enable_vblank(struct drm_crtc *crtc)
 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[0];
 
+	/*
+	 * Command mode: the panel refreshes itself from its own memory and the
+	 * output only reports the end of the frames it is asked to send, so
+	 * there is no vblank while the picture does not change. Clients that
+	 * wait for a vblank before an update (fbdev) would never see one: let
+	 * a timer at the refresh rate of the mode count the vblanks. The end of
+	 * a frame still completes the page flip.
+	 */
+	if (mtk_crtc->cmd_mode && READ_ONCE(mtk_drm_cmd_te_sync))
+		return 0;
+	if (mtk_crtc->cmd_mode)
+		return drm_crtc_vblank_start_timer(crtc);
+
 	mtk_ddp_comp_enable_vblank(comp);
 
 	return 0;
@@ -677,6 +823,14 @@ static void mtk_crtc_disable_vblank(struct drm_crtc *crtc)
 {
 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[0];
+
+	if (mtk_crtc->cmd_mode && READ_ONCE(mtk_drm_cmd_te_sync))
+		return;
+
+	if (mtk_crtc->cmd_mode) {
+		drm_crtc_vblank_cancel_timer(crtc);
+		return;
+	}
 
 	mtk_ddp_comp_disable_vblank(comp);
 }
@@ -774,6 +928,14 @@ void mtk_crtc_async_update(struct drm_crtc *crtc, struct drm_plane *plane,
 	mtk_crtc_update_config(mtk_crtc, false);
 }
 
+/* the output of this CRTC drives a command mode panel (valid while enabled) */
+bool mtk_crtc_is_cmd_mode(struct drm_crtc *crtc)
+{
+	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
+
+	return mtk_crtc->enabled && mtk_crtc->cmd_mode;
+}
+
 static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
 				   struct drm_atomic_commit *state)
 {
@@ -792,6 +954,9 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
 
 	mtk_crtc_update_output(crtc, state);
 
+	mtk_crtc->cmd_mode =
+		mtk_ddp_comp_is_cmd_mode(mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1]);
+
 	ret = mtk_crtc_ddp_hw_init(mtk_crtc);
 	if (ret) {
 		mtk_ddp_comp_power_off(comp);
@@ -808,11 +973,27 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[0];
 	struct drm_device *dev = mtk_crtc->base.dev;
+	unsigned long flags;
 	int i;
 
 	drm_dbg_driver(dev, "%s %d\n", __func__, crtc->base.id);
 	if (!mtk_crtc->enabled)
 		return;
+
+	/*
+	 * Command mode: the panel keeps showing the last frame until it is
+	 * put to sleep; there is no point in sending an empty one. Wait for
+	 * the frame in flight, the layers are switched off below.
+	 */
+	if (mtk_crtc->cmd_mode) {
+		mutex_lock(&mtk_crtc->hw_lock);
+		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+		mtk_crtc->cmd_frame_armed = false;
+		spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+		mtk_ddp_comp_wait_idle(mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1]);
+		mutex_unlock(&mtk_crtc->hw_lock);
+		goto hw_fini;
+	}
 
 	/* Set all pending plane state to disabled */
 	for (i = 0; i < mtk_crtc->layer_nr; i++) {
@@ -836,6 +1017,7 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
 	/* Wait for planes to be disabled */
 	drm_crtc_wait_one_vblank(crtc);
 
+hw_fini:
 	drm_crtc_vblank_off(crtc);
 	mtk_crtc_ddp_hw_fini(mtk_crtc);
 	mtk_ddp_comp_power_off(comp);

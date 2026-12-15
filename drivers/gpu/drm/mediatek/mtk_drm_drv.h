@@ -10,6 +10,11 @@
 #include "mtk_ddp_comp.h"
 
 #define MAX_CONNECTOR	2
+
+/* MT6878 command-mode TE synchronization; read at module load. */
+extern bool mtk_drm_cmd_te_sync;
+/* command mode: asynchronous cursor plane updates allowed */
+extern bool mtk_drm_cmd_async_cursor;
 #define DDP_COMPONENT_DRM_OVL_ADAPTOR (DDP_COMPONENT_ID_MAX + 1)
 #define DDP_COMPONENT_DRM_ID_MAX (DDP_COMPONENT_DRM_OVL_ADAPTOR + 1)
 
@@ -44,6 +49,11 @@ struct mtk_mmsys_driver_data {
 	unsigned int num_conn_routes;
 
 	bool shadow_register;
+	/*
+	 * The display keeps its own frame memory (command mode panel): a
+	 * frame is sent only on request, framebuffers need a dirty callback.
+	 */
+	bool fb_dirty;
 	unsigned int mmsys_id;
 	unsigned int mmsys_dev_num;
 
