@@ -746,3 +746,7 @@
 		mediatek,md-adc-channel = <0x13>;
 	};
 };
+
+&watchdog {
+	compatible = "mediatek,mt6878-wdt", "mediatek,mt6589-wdt", "syscon", "simple-mfd";
+};
