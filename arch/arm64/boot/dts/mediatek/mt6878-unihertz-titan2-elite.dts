@@ -728,9 +728,8 @@
 	clock-frequency = <400000>;
 	status = "okay";
 
-	/* Sinowealth SH366100: bq27510-G3 compatible command set. */
 	fuel-gauge@55 {
-		compatible = "ti,bq27510g3";
+		compatible = "sinowealth,sh366100";
 		reg = <0x55>;
 		power-supplies = <&mt6375_chg>;
 	};
