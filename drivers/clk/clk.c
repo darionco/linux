@@ -1841,6 +1841,169 @@ void clk_sleep_reprepare_unused(void)
 }
 EXPORT_SYMBOL_GPL(clk_sleep_reprepare_unused);
 
+/*
+ * A clock kept running for good (CLK_IS_CRITICAL, e.g. a MediaTek PLL_AO
+ * PLL) that the SoC needs off for its deepest sleep. clk_sleep_hw_off()
+ * switches it off in hardware through its own .disable and .unprepare,
+ * without changing the framework's counts: the framework keeps seeing it on,
+ * which is true again once clk_sleep_hw_on() or clk_sleep_hw_on_all() has
+ * switched it back on through .prepare and .enable. It refuses while a clock
+ * below it is enabled, unless told to ignore that. For the system sleep path
+ * only, where nothing below the clock runs until it is back on.
+ */
+#define CLK_SLEEP_HW_OFF_MAX	8
+static struct clk_core *clk_sleep_hw_offs[CLK_SLEEP_HW_OFF_MAX];
+static unsigned int clk_sleep_nhw_off;
+
+/* the first clock below @core with a non-zero enable count */
+static struct clk_core *clk_sleep_enabled_below(struct clk_core *core)
+{
+	struct clk_core *child, *busy;
+
+	hlist_for_each_entry(child, &core->children, child_node) {
+		if (child->enable_count)
+			return child;
+		busy = clk_sleep_enabled_below(child);
+		if (busy)
+			return busy;
+	}
+	return NULL;
+}
+
+/**
+ * clk_sleep_hw_off() - switch a running clock off in hardware for a sleep
+ * @name: name of the clock
+ * @ignore_children: switch it off even while a clock below it is enabled
+ * @busy: buffer for the name of the enabled clock below it, or NULL
+ * @len: size of @busy
+ *
+ * Context: process context, from the system sleep path.
+ * Return: 0 when switched off (or already off in hardware), -EBUSY when a
+ * clock below it is enabled, -ENOENT for an unknown clock, -EOPNOTSUPP for
+ * a clock without the ops (or a runtime PM provider), -EALREADY when it is
+ * off for the sleep already, -ENOSPC when too many clocks are off.
+ */
+int clk_sleep_hw_off(const char *name, bool ignore_children, char *busy,
+		     size_t len)
+{
+	struct clk_core *core, *child;
+	unsigned long flags;
+	unsigned int i;
+	int ret = 0;
+
+	if (busy && len)
+		busy[0] = '\0';
+
+	clk_prepare_lock();
+	core = clk_core_lookup(name);
+	if (!core) {
+		ret = -ENOENT;
+		goto out;
+	}
+	if (!core->ops->prepare || !core->ops->unprepare || core->rpm_enabled ||
+	    !core->ops->enable != !core->ops->disable) {
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+	for (i = 0; i < clk_sleep_nhw_off; i++)
+		if (clk_sleep_hw_offs[i] == core) {
+			ret = -EALREADY;
+			goto out;
+		}
+	if (clk_sleep_nhw_off >= CLK_SLEEP_HW_OFF_MAX) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	if (core->ops->is_prepared && !core->ops->is_prepared(core->hw))
+		goto out;
+
+	flags = clk_enable_lock();
+	child = clk_sleep_enabled_below(core);
+	if (child && !ignore_children) {
+		if (busy && len)
+			strscpy(busy, child->name, len);
+		clk_enable_unlock(flags);
+		ret = -EBUSY;
+		goto out;
+	}
+	if (core->ops->disable)
+		core->ops->disable(core->hw);
+	clk_enable_unlock(flags);
+
+	trace_clk_unprepare(core);
+	core->ops->unprepare(core->hw);
+	trace_clk_unprepare_complete(core);
+	clk_sleep_hw_offs[clk_sleep_nhw_off++] = core;
+out:
+	clk_prepare_unlock();
+	return ret;
+}
+EXPORT_SYMBOL_GPL(clk_sleep_hw_off);
+
+static int clk_sleep_hw_on_core(struct clk_core *core)
+{
+	unsigned long flags;
+	int ret;
+
+	trace_clk_prepare(core);
+	ret = core->ops->prepare(core->hw);
+	trace_clk_prepare_complete(core);
+	if (!ret && core->ops->enable) {
+		flags = clk_enable_lock();
+		ret = core->ops->enable(core->hw);
+		clk_enable_unlock(flags);
+	}
+	if (ret)
+		pr_err("clk: %s: switching on after the sleep failed: %d\n",
+		       core->name, ret);
+	return ret;
+}
+
+/**
+ * clk_sleep_hw_on() - switch one clock clk_sleep_hw_off() switched off on
+ * @name: name of the clock
+ *
+ * Context: process context, from the system sleep path.
+ * Return: 0, -ENOENT when the clock is not off for the sleep, or the error
+ * of its .prepare or .enable.
+ */
+int clk_sleep_hw_on(const char *name)
+{
+	unsigned int i;
+	int ret = -ENOENT;
+
+	clk_prepare_lock();
+	for (i = 0; i < clk_sleep_nhw_off; i++) {
+		struct clk_core *core = clk_sleep_hw_offs[i];
+
+		if (strcmp(core->name, name))
+			continue;
+		ret = clk_sleep_hw_on_core(core);
+		clk_sleep_nhw_off--;
+		memmove(&clk_sleep_hw_offs[i], &clk_sleep_hw_offs[i + 1],
+			(clk_sleep_nhw_off - i) * sizeof(clk_sleep_hw_offs[0]));
+		break;
+	}
+	clk_prepare_unlock();
+	return ret;
+}
+EXPORT_SYMBOL_GPL(clk_sleep_hw_on);
+
+/**
+ * clk_sleep_hw_on_all() - switch every clock clk_sleep_hw_off() switched
+ * off on again, in the reverse order
+ *
+ * Context: process context, from the system sleep path.
+ */
+void clk_sleep_hw_on_all(void)
+{
+	clk_prepare_lock();
+	while (clk_sleep_nhw_off)
+		clk_sleep_hw_on_core(clk_sleep_hw_offs[--clk_sleep_nhw_off]);
+	clk_prepare_unlock();
+}
+EXPORT_SYMBOL_GPL(clk_sleep_hw_on_all);
+
 static int clk_core_determine_round_nolock(struct clk_core *core,
 					   struct clk_rate_request *req)
 {
