@@ -68,3 +68,22 @@ CONFIG_UCLAMP_TASK=y
 CONFIG_UCLAMP_TASK_GROUP=y
 CONFIG_PSTORE_CONSOLE=y
 CONFIG_PSTORE_PMSG=y
+
+#
+# MediaTek MT6878 system sleep: the s2idle handshake and its coprocessor
+# side, built in so the cpuidle and suspend ops are present before the
+# first suspend; the nodes stay disabled until a board enables them.
+#
+CONFIG_MTK_TINYSYS_MBOX=y
+CONFIG_MTK_SCMI_TINYSYS_EXT=y
+CONFIG_MTK_SSPM=y
+CONFIG_MTK_APU_PWR=y
+CONFIG_MTK_DVFSRC=y
+CONFIG_MTK_LPM=y
+
+#
+# BTCVSD SCO packet transport for phone calls; binds as a platform of
+# the titan2e card on boards that enable it (built as a module, like
+# the machine driver).
+#
+CONFIG_SND_SOC_MTK_BTCVSD=m
