@@ -785,3 +785,100 @@
 	};
 };
 #include "mt6878-unihertz-titan2-elite-lk-v020006.dtsi"
+
+/*
+ * System sleep (mtk-lpm): the kernel side of the suspend-to-idle
+ * handshake with TF-A and the SPM. The level interrupt listed is
+ * mirrored into the SYS_CIRQ while the GIC is off, as the downstream
+ * kernel does for the DSI controller: the panel must be able to wake
+ * the sleeping SoC.
+ */
+&lpm {
+	mediatek,irq-remain = <&dsi0 0>;
+	status = "okay";
+};
+
+/*
+ * The SSPM kernel side: SCMI over the tinysys mailbox, with the
+ * platform init and the time base the client driver now sends from
+ * deferred work.
+ */
+&tinysys_mbox {
+	status = "okay";
+};
+
+&scmi {
+	status = "okay";
+};
+
+/*
+ * Name the platform-init memory explicitly: the driver's fallback
+ * searches the live tree for the "mediatek,sspm_ap-shared" mblock,
+ * and the family dtsi still carries it at the address the shipping
+ * tree published, 0x7f970000, which the boot loader in use gives to
+ * the secure side. With the fallback the board resets before the
+ * console; the stock system's own memory map puts the region the AP
+ * is handed at 0x7fe20000, where the LK carve-outs of this board
+ * name it. See the sspm node's comment in mt6878.dtsi.
+ */
+&sspm {
+	memory-region = <&{/reserved-memory/lk-sspm-ap-shared@7fe20000}>;
+	status = "okay";
+};
+
+/*
+ * APU RISC-V config buffer and message share buffer, one page each,
+ * and the APU IOMMU (M4U) tables: the 64 KiB level-1 table, one
+ * level-2 table and the fault redirect buffer (drivers/soc/mediatek/
+ * mtk-apu-pwr.c, stage r). The M4U maps the buffers at IOVA =
+ * physical address and takes 32-bit table addresses, so below 4 GiB;
+ * no-map, so there is no cacheable alias of memory the core and the
+ * M4U read and write. Aligned to its size, so the level-1 table can
+ * be 64 KiB aligned and both buffers sit in one 1 MiB range. Kept
+ * out of 0xf9e00000-0xfdffffff, where the hypervisor keeps its
+ * copies of the IOMMU tables: first tried above that window, then
+ * below it.
+ */
+&{/reserved-memory} {
+	apu_rv_mem: apu-rv-memory {
+		compatible = "shared-dma-pool";
+		size = <0x0 0x20000>;
+		alignment = <0x0 0x20000>;
+		alloc-ranges = <0x0 0xfe000000 0x0 0x02000000>,
+			       <0x0 0x40000000 0x0 0xb9e00000>;
+		no-map;
+	};
+
+	/*
+	 * Log buffer of the APU RISC-V core (mtk-apu-pwr, stage r):
+	 * 1 MiB, mapped whole by one 1 MiB section of the M4U at
+	 * IOVA = physical address, so it gets a region of its own,
+	 * aligned to its size, that nothing else shares. Not a pool:
+	 * the device already has one, and the driver maps this one
+	 * itself. Below 4 GiB and out of the hypervisor's window, like
+	 * the pool. It comes after the pool, which is placed first and
+	 * so keeps its address.
+	 */
+	apu_log_mem: apu-log-memory {
+		size = <0x0 0x100000>;
+		alignment = <0x0 0x100000>;
+		alloc-ranges = <0x0 0xfe000000 0x0 0x02000000>,
+			       <0x0 0x40000000 0x0 0xb9e00000>;
+		no-map;
+	};
+};
+
+/* APU power controller: its RISC-V buffers and M4U tables (mtk-apu-pwr) */
+&apu_rpc {
+	memory-region = <&apu_rv_mem>, <&apu_log_mem>;
+};
+
+/*
+ * UFS power management for system sleep: the host keeps its state in
+ * the retention flip-flops and MTCMOS switches off through the SiP
+ * call (mediatek,ufs-disable-mcq is already in the family dtsi).
+ */
+&ufshci {
+	mediatek,ufs-rtff-mtcmos;
+};
+
