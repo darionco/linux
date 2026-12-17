@@ -268,6 +268,11 @@ SND_SOC_DAILINK_DEFS(primary_codec,
 	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "mt6369-snd-codec-aif1")),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
+SND_SOC_DAILINK_DEFS(btcvsd,
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+
 static struct snd_soc_dai_link titan_dai_links[] = {
 	{
 		.name = "Playback_0",
@@ -323,6 +328,11 @@ static struct snd_soc_dai_link titan_dai_links[] = {
 		.init = titan_codec_init,
 		SND_SOC_DAILINK_REG(primary_codec),
 	},
+	{
+		.name = "BTCVSD",
+		.stream_name = "BTCVSD",
+		SND_SOC_DAILINK_REG(btcvsd),
+	},
 };
 
 static struct snd_soc_card titan_card = {
@@ -364,7 +374,11 @@ static int titan_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -EINVAL, "no codec\n");
 	}
 
+	btcvsd_platforms[0].of_node = of_parse_phandle(dev->of_node, "mediatek,btcvsd", 0);
+	card->num_links = ARRAY_SIZE(titan_dai_links) - !btcvsd_platforms[0].of_node;
 	for_each_card_prelinks(card, i, link) {
+		if (link->platforms == btcvsd_platforms)
+			continue;
 		link->platforms->of_node = platform;
 		link->cpus->of_node = platform;
 		if (link->no_pcm && link->codecs->dai_name &&
@@ -377,6 +391,7 @@ static int titan_probe(struct platform_device *pdev)
 	of_property_read_string(dev->of_node, "model", &card->name);
 
 	ret = devm_snd_soc_register_card(dev, card);
+	of_node_put(btcvsd_platforms[0].of_node);
 	of_node_put(codec);
 	of_node_put(platform);
 	return ret;

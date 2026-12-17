@@ -63,6 +63,7 @@
 	};
 
 	sound {
+		mediatek,btcvsd = <&btcvsd>;
 		compatible = "unihertz,titan2e-sound";
 		model = "Titan2Elite";
 		mediatek,platform = <&afe>;
@@ -188,6 +189,15 @@
 };
 
 &soc {
+	btcvsd: mtk-btcvsd-snd@18830000 {
+		compatible = "mediatek,mtk-btcvsd-snd";
+		reg = <0x18830000 0x2000>, <0x18840000 0x20000>;
+		interrupts = <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH 0>;
+		mediatek,infracfg = <&infracfg_ao>;
+		mediatek,offset = <0xf00 0x800 0x140 0x144 0x148>;
+		disable-write-silence = <1>;
+	};
+
 	afe: audio-controller@11050000 {
 		compatible = "mediatek,mt6878-afe";
 		reg = <0x11050000 0x9000>;
