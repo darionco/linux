@@ -223,8 +223,8 @@ static void mtk_btcvsd_snd_set_state(struct mtk_btcvsd_snd *bt,
 		}
 	} else {
 		if (bt->irq_disabled) {
-			enable_irq(bt->irq_id);
 			mtk_btcvsd_snd_irq_enable(bt);
+			enable_irq(bt->irq_id);
 			bt->irq_disabled = 0;
 		}
 	}
@@ -903,7 +903,11 @@ static int mtk_pcm_btcvsd_close(struct snd_soc_component *component,
 	dev_dbg(bt->dev, "%s(), stream %d\n", __func__, substream->stream);
 
 	mtk_btcvsd_snd_set_state(bt, bt_stream, BT_SCO_STATE_IDLE);
-	bt_stream->substream = NULL;
+	synchronize_irq(bt->irq_id);
+	if (bt_stream == bt->rx)
+		mtk_btcvsd_snd_rx_init(bt);
+	else
+		mtk_btcvsd_snd_tx_init(bt);
 	return 0;
 }
 
@@ -944,7 +948,25 @@ static int mtk_pcm_btcvsd_prepare(struct snd_soc_component *component,
 
 	dev_dbg(bt->dev, "%s(), stream %d\n", __func__, substream->stream);
 
+	if (bt_stream == bt->rx && bt_stream->state != BT_SCO_STATE_IDLE) {
+		mtk_btcvsd_snd_set_state(bt, bt_stream, BT_SCO_STATE_IDLE);
+		synchronize_irq(bt->irq_id);
+		mtk_btcvsd_snd_rx_init(bt);
+		bt_stream->substream = substream;
+	}
 	mtk_btcvsd_snd_set_state(bt, bt_stream, BT_SCO_STATE_RUNNING);
+	if (bt_stream == bt->rx) {
+		unsigned int infra;
+		int ret;
+
+		mtk_btcvsd_snd_irq_enable(bt);
+		ret = regmap_read(bt->infra, bt->infra_misc_offset, &infra);
+		if (ret || (infra & bt->conn_bt_cvsd_mask)) {
+			dev_err(bt->dev, "RX IRQ unmask failed: read=%d\n", ret);
+			mtk_btcvsd_snd_set_state(bt, bt_stream, BT_SCO_STATE_IDLE);
+			return ret ?: -EIO;
+		}
+	}
 	return 0;
 }
 
@@ -1090,8 +1112,10 @@ static int btcvsd_loopback_set(struct snd_kcontrol *kcontrol,
 		mtk_btcvsd_snd_set_state(bt, bt->tx, BT_SCO_STATE_LOOPBACK);
 		mtk_btcvsd_snd_set_state(bt, bt->rx, BT_SCO_STATE_LOOPBACK);
 	} else {
-		mtk_btcvsd_snd_set_state(bt, bt->tx, BT_SCO_STATE_RUNNING);
-		mtk_btcvsd_snd_set_state(bt, bt->rx, BT_SCO_STATE_RUNNING);
+		mtk_btcvsd_snd_set_state(bt, bt->tx, bt->tx->substream ?
+					 BT_SCO_STATE_RUNNING : BT_SCO_STATE_IDLE);
+		mtk_btcvsd_snd_set_state(bt, bt->rx, bt->rx->substream ?
+					 BT_SCO_STATE_RUNNING : BT_SCO_STATE_IDLE);
 	}
 	return 0;
 }
