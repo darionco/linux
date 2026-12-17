@@ -553,8 +553,7 @@ static irqreturn_t mtk_btcvsd_snd_irq_handler(int irq_id, void *dev)
 		bt->tx->rw_cnt++;
 	}
 
-	if (bt->rx->state == BT_SCO_STATE_RUNNING ||
-	    bt->rx->state == BT_SCO_STATE_ENDING) {
+	if (bt->rx->state == BT_SCO_STATE_RUNNING && bt->rx->trigger_start) {
 		if (bt->rx->xrun) {
 			if (bt->rx->packet_w - bt->rx->packet_r <=
 			    SCO_RX_PACKER_BUF_NUM - 2 * buf_cnt_rx) {
@@ -580,7 +579,7 @@ static irqreturn_t mtk_btcvsd_snd_irq_handler(int irq_id, void *dev)
 			bt->rx->rw_cnt++;
 		} else {
 			bt->rx->xrun = 1;
-			dev_warn(bt->dev, "%s(), rx->xrun 1\n", __func__);
+			dev_warn_ratelimited(bt->dev, "%s(), rx->xrun 1\n", __func__);
 		}
 	}
 
@@ -618,8 +617,7 @@ static irqreturn_t mtk_btcvsd_snd_irq_handler(int irq_id, void *dev)
 
 	*bt->bt_reg_ctl &= ~BT_CVSD_CLEAR;
 
-	if (bt->rx->state == BT_SCO_STATE_RUNNING ||
-	    bt->rx->state == BT_SCO_STATE_ENDING) {
+	if (bt->rx->state == BT_SCO_STATE_RUNNING && bt->rx->trigger_start) {
 		bt->rx->wait_flag = 1;
 		wake_up_interruptible(&bt->rx_wait);
 		snd_pcm_period_elapsed(bt->rx->substream);
@@ -706,6 +704,9 @@ static ssize_t mtk_btcvsd_snd_read(struct mtk_btcvsd_snd *bt,
 	unsigned long avail;
 	unsigned int packet_size = bt->rx->packet_size;
 
+	if (count % packet_size)
+		return -EINVAL;
+
 	while (count) {
 		scoped_guard(spinlock_irqsave, &bt->rx_lock) {
 			/* available data in RX packet buffer */
@@ -719,19 +720,9 @@ static ssize_t mtk_btcvsd_snd_read(struct mtk_btcvsd_snd *bt,
 			int ret = wait_for_bt_irq(bt, bt->rx);
 
 			if (ret)
-				return read_count;
+				return ret;
 
 			continue;
-		}
-
-		/* count must be multiple of packet_size */
-		if (count % packet_size != 0 ||
-		    avail % packet_size != 0) {
-			dev_warn(bt->dev, "%s(), count %zu or d %lu is not multiple of packet_size %dd\n",
-				 __func__, count, avail, packet_size);
-
-			count -= count % packet_size;
-			avail -= avail % packet_size;
 		}
 
 		if (count > avail)
@@ -771,7 +762,7 @@ static ssize_t mtk_btcvsd_snd_read(struct mtk_btcvsd_snd *bt,
 	/* return equivalent time(us) to data count */
 	bt->rx->buf_data_equivalent_time *= 1000;
 
-	return read_count;
+	return 0;
 }
 
 static ssize_t mtk_btcvsd_snd_write(struct mtk_btcvsd_snd *bt,
@@ -882,6 +873,20 @@ static int mtk_pcm_btcvsd_open(struct snd_soc_component *component,
 		ret = mtk_btcvsd_snd_tx_init(bt);
 		bt->tx->substream = substream;
 	} else {
+		struct snd_pcm_runtime *runtime = substream->runtime;
+
+		runtime->hw.info &= ~SNDRV_PCM_INFO_MMAP;
+		runtime->hw.buffer_bytes_max = BTCVSD_RX_BUF_SIZE;
+		runtime->hw.period_bytes_min = 4 * BTCVSD_RX_PACKET_SIZE;
+		runtime->hw.period_bytes_max = 6 * BTCVSD_RX_PACKET_SIZE;
+		ret = snd_pcm_hw_constraint_step(runtime, 0, SNDRV_PCM_HW_PARAM_PERIOD_BYTES,
+						 BTCVSD_RX_PACKET_SIZE);
+		if (ret < 0)
+			return ret;
+		ret = snd_pcm_hw_constraint_step(runtime, 0, SNDRV_PCM_HW_PARAM_BUFFER_BYTES,
+						 BTCVSD_RX_PACKET_SIZE);
+		if (ret < 0)
+			return ret;
 		ret = mtk_btcvsd_snd_rx_init(bt);
 		bt->rx->substream = substream;
 	}
@@ -1271,6 +1276,7 @@ static int mtk_btcvsd_snd_probe(struct platform_device *pdev)
 	int ret;
 	int irq_id;
 	u32 offset[5] = {0, 0, 0, 0, 0};
+	u32 disable_write_silence;
 	struct mtk_btcvsd_snd *btcvsd;
 	struct device *dev = &pdev->dev;
 
@@ -1280,7 +1286,8 @@ static int mtk_btcvsd_snd_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	platform_set_drvdata(pdev, btcvsd);
 	btcvsd->dev = dev;
-	btcvsd->disable_write_silence = device_property_read_bool(dev, "disable-write-silence");
+	if (!device_property_read_u32(dev, "disable-write-silence", &disable_write_silence))
+		btcvsd->disable_write_silence = disable_write_silence;
 
 	/* init tx/rx */
 	btcvsd->rx = devm_kzalloc(btcvsd->dev, sizeof(*btcvsd->rx), GFP_KERNEL);
