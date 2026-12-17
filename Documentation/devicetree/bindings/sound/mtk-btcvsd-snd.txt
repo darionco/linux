@@ -12,6 +12,12 @@ Required properties:
     cvsd_mcu_write_offset,
     cvsd_packet_indicator_offset
 
+Optional properties:
+- disable-write-silence: boolean; while the TX stream has nothing queued,
+  do not pad the packet ring with encoded mute data and do not write that
+  silence to the Bluetooth side; the ring keeps what the audio stack last
+  wrote.
+
 Example:
 
 	mtk-btcvsd-snd@18000000 {
