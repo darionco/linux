@@ -44,7 +44,7 @@
 static bool alive = true;
 module_param(alive, bool, 0444);
 MODULE_PARM_DESC(alive,
-		 "Ask the firmware whether it is alive at probe, as the downstream sysfs check does (default: yes)");
+		 "Ask the firmware whether it is alive after boot, as the downstream sysfs check does (default: yes)");
 
 static bool plt_init = true;
 module_param(plt_init, bool, 0444);
@@ -90,6 +90,8 @@ struct mtk_sspm {
 	const struct scmi_mtk_tinysys_proto_ops *ops;
 	void __iomem *mbox_share;
 	u32 feature;
+	struct device_node *np;
+	struct delayed_work init_work;
 	struct delayed_work ts_work;
 	spinlock_t ts_lock;		/* the four time base words */
 	u8 ts_version;
@@ -221,6 +223,33 @@ static DEFINE_SIMPLE_DEV_PM_OPS(mtk_sspm_pm_ops, mtk_sspm_suspend, mtk_sspm_resu
 
 /* ---- probe -------------------------------------------------------------- */
 
+static void mtk_sspm_init_work(struct work_struct *work)
+{
+	struct mtk_sspm *s = container_of(to_delayed_work(work), struct mtk_sspm, init_work);
+	struct device *dev = s->dev;
+
+	if (system_state != SYSTEM_RUNNING) {
+		queue_delayed_work(system_freezable_wq, &s->init_work, HZ);
+		return;
+	}
+
+	if (alive)
+		mtk_sspm_alive(s);
+	if (plt_init)
+		mtk_sspm_plt_init(s, s->np);
+	if (timesync && s->mbox_share) {
+		s->ts_on = true;
+		mtk_sspm_ts_sync(s, false, "set after boot");
+		schedule_delayed_work(&s->ts_work, msecs_to_jiffies(TS_REFRESH_MS));
+	} else if (timesync) {
+		dev_warn(dev, "no mbox_share register block: time base not written\n");
+	}
+
+	dev_info(dev, "platform feature %u; alive query %s, platform init %s, time base %s\n",
+		 s->feature, alive ? "sent" : "off", plt_init ? "sent" : "off",
+		 s->ts_on ? "on" : "off");
+}
+
 static int mtk_sspm_probe(struct scmi_device *sdev)
 {
 	struct device *dev = &sdev->dev;
@@ -265,22 +294,9 @@ static int mtk_sspm_probe(struct scmi_device *sdev)
 	}
 	dev_set_drvdata(dev, s);
 
-	if (alive)
-		mtk_sspm_alive(s);
-	if (plt_init)
-		mtk_sspm_plt_init(s, np);
-	if (timesync && s->mbox_share) {
-		s->ts_on = true;
-		mtk_sspm_ts_sync(s, false, "set at probe");
-		schedule_delayed_work(&s->ts_work, msecs_to_jiffies(TS_REFRESH_MS));
-	} else if (timesync) {
-		dev_warn(dev, "no mbox_share register block: time base not written\n");
-	}
-	of_node_put(np);
-
-	dev_info(dev, "platform feature %u; alive query %s, platform init %s, time base %s\n",
-		 s->feature, alive ? "sent" : "off", plt_init ? "sent" : "off",
-		 s->ts_on ? "on" : "off");
+	s->np = np;
+	INIT_DELAYED_WORK(&s->init_work, mtk_sspm_init_work);
+	queue_delayed_work(system_freezable_wq, &s->init_work, 20 * HZ);
 	return 0;
 }
 
@@ -288,7 +304,9 @@ static void mtk_sspm_remove(struct scmi_device *sdev)
 {
 	struct mtk_sspm *s = dev_get_drvdata(&sdev->dev);
 
+	cancel_delayed_work_sync(&s->init_work);
 	cancel_delayed_work_sync(&s->ts_work);
+	of_node_put(s->np);
 }
 
 static const struct scmi_device_id mtk_sspm_id_table[] = {
