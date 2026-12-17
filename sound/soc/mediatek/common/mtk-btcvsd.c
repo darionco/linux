@@ -126,6 +126,7 @@ struct mtk_btcvsd_snd {
 	u32 *bt_reg_ctl;
 
 	unsigned int irq_disabled:1;
+	bool disable_write_silence;
 
 	spinlock_t tx_lock;	/* spinlock for bt tx stream control */
 	spinlock_t rx_lock;	/* spinlock for bt rx stream control */
@@ -321,6 +322,9 @@ static int btcvsd_tx_clean_buffer(struct mtk_btcvsd_snd *bt)
 	unsigned int num_valid_addr;
 	enum BT_SCO_BAND band = bt->band;
 
+	if (bt->disable_write_silence)
+		return 0;
+
 	/* prepare encoded mute data */
 	if (band == BT_SCO_NB)
 		memset(bt->tx->temp_packet_buf, 170, SCO_PACKET_180);
@@ -445,6 +449,9 @@ static int mtk_btcvsd_write_to_bt(struct mtk_btcvsd_snd *bt,
 					     bt->tx->temp_packet_buf, dst,
 					     packet_length, packet_num);
 	}
+
+	if (bt->disable_write_silence)
+		return 0;
 
 	/* store bt tx buffer sram info */
 	bt->tx->buffer_info.packet_length = packet_length;
@@ -1273,6 +1280,7 @@ static int mtk_btcvsd_snd_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	platform_set_drvdata(pdev, btcvsd);
 	btcvsd->dev = dev;
+	btcvsd->disable_write_silence = device_property_read_bool(dev, "disable-write-silence");
 
 	/* init tx/rx */
 	btcvsd->rx = devm_kzalloc(btcvsd->dev, sizeof(*btcvsd->rx), GFP_KERNEL);
@@ -1298,7 +1306,7 @@ static int mtk_btcvsd_snd_probe(struct platform_device *pdev)
 		return irq_id < 0 ? irq_id : -ENXIO;
 
 	ret = devm_request_irq(dev, irq_id, mtk_btcvsd_snd_irq_handler,
-			       IRQF_TRIGGER_LOW, "BTCVSD_ISR_Handle",
+			       IRQF_NO_AUTOEN, "BTCVSD_ISR_Handle",
 			       (void *)btcvsd);
 	if (ret) {
 		dev_err(dev, "could not request_irq for BTCVSD_ISR_Handle\n");
@@ -1306,6 +1314,7 @@ static int mtk_btcvsd_snd_probe(struct platform_device *pdev)
 	}
 
 	btcvsd->irq_id = irq_id;
+	btcvsd->irq_disabled = 1;
 
 	/* iomap */
 	btcvsd->bt_pkv_base = of_iomap(dev->of_node, 0);
