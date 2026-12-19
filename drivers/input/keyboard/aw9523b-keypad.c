@@ -10,6 +10,7 @@
 
 #include <linux/bits.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
@@ -17,9 +18,12 @@
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pm.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #define AW9523_IN0		0x00
 #define AW9523_OUT0		0x02
@@ -33,7 +37,7 @@
 
 #define AW9523_MAX_ROWS		16
 #define AW9523_MAX_COLS		16
-#define AW9523_POLL_MS		20
+#define AW9523_POLL_MS		15
 
 #define AW9523_MAX_LAYER_KEYS	4
 #define AW9523_MAX_LAYER_MAP	64
@@ -43,6 +47,9 @@
 struct aw9523b_keypad {
 	struct i2c_client *client;
 	struct input_dev *input;
+	struct mutex lock; /* serialize key scans */
+	struct delayed_work rescan;
+	bool suspended;
 	u16 row_mask;
 	u16 col_mask;
 	unsigned int nrows;
@@ -214,6 +221,10 @@ static void aw9523b_scan(struct aw9523b_keypad *kp)
 	u16 in, rows;
 	int ret;
 
+	guard(mutex)(&kp->lock);
+	if (kp->suspended)
+		return;
+
 	/*
 	 * Driving one column at a time changes the row inputs whenever a key
 	 * is held, which would re-raise the interrupt: mask it while scanning.
@@ -254,6 +265,18 @@ static void aw9523b_scan(struct aw9523b_keypad *kp)
 	aw9523b_drive(kp, -1);
 	aw9523b_read16(kp, AW9523_IN0, &in);
 	aw9523b_write16(kp, AW9523_INT0, (u16)~kp->row_mask);
+
+	/* The rest read can latch a release after its column was sampled. */
+	if (kp->client->irq > 0 && memchr_inv(kp->state, 0, sizeof(kp->state)))
+		schedule_delayed_work(&kp->rescan, msecs_to_jiffies(AW9523_POLL_MS));
+}
+
+static void aw9523b_rescan(struct work_struct *work)
+{
+	struct aw9523b_keypad *kp = container_of(to_delayed_work(work),
+						 struct aw9523b_keypad, rescan);
+
+	aw9523b_scan(kp);
 }
 
 static irqreturn_t aw9523b_irq(int irq, void *data)
@@ -315,6 +338,8 @@ static int aw9523b_probe(struct i2c_client *client)
 	if (!kp)
 		return -ENOMEM;
 	kp->client = client;
+	i2c_set_clientdata(client, kp);
+	mutex_init(&kp->lock);
 
 	kp->row_mask = device_property_read_u32(dev, "awinic,row-mask", &mask) ? 0x01ff : mask;
 	kp->col_mask = device_property_read_u32(dev, "awinic,col-mask", &mask) ? 0xfe00 : mask;
@@ -366,6 +391,10 @@ static int aw9523b_probe(struct i2c_client *client)
 	aw9523b_set_caps_capability(kp);
 
 	if (client->irq > 0) {
+		ret = devm_delayed_work_autocancel(dev, &kp->rescan, aw9523b_rescan);
+		if (ret)
+			return ret;
+
 		ret = devm_request_threaded_irq(dev, client->irq, NULL, aw9523b_irq,
 						IRQF_ONESHOT, dev_name(dev), kp);
 		if (ret)
@@ -386,6 +415,32 @@ static int aw9523b_probe(struct i2c_client *client)
 	return 0;
 }
 
+static int aw9523b_suspend(struct device *dev)
+{
+	struct aw9523b_keypad *kp = dev_get_drvdata(dev);
+
+	scoped_guard(mutex, &kp->lock)
+		kp->suspended = true;
+
+	if (kp->client->irq > 0)
+		cancel_delayed_work_sync(&kp->rescan);
+	return 0;
+}
+
+static int aw9523b_resume(struct device *dev)
+{
+	struct aw9523b_keypad *kp = dev_get_drvdata(dev);
+
+	scoped_guard(mutex, &kp->lock)
+		kp->suspended = false;
+
+	if (kp->client->irq > 0)
+		aw9523b_scan(kp);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(aw9523b_pm_ops, aw9523b_suspend, aw9523b_resume);
+
 static const struct of_device_id aw9523b_keypad_of_match[] = {
 	{ .compatible = "awinic,aw9523b-keypad" },
 	{ /* sentinel */ }
@@ -395,6 +450,7 @@ MODULE_DEVICE_TABLE(of, aw9523b_keypad_of_match);
 static struct i2c_driver aw9523b_keypad_driver = {
 	.driver = {
 		.name = "aw9523b-keypad",
+		.pm = pm_sleep_ptr(&aw9523b_pm_ops),
 		.of_match_table = aw9523b_keypad_of_match,
 	},
 	.probe = aw9523b_probe,
