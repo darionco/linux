@@ -921,3 +921,5 @@
 &lvts_mcu {
 	status = "okay";
 };
+
+#include "mt6878-unihertz-titan2-elite-sensors.dtsi"
