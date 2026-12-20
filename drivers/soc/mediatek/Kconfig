@@ -96,4 +96,20 @@ config TITAN2E_DSI_KICK
 	  Periodically restarts the bootloader-configured display mutex and
 	  DSI engine so the command-mode panel shows the simple-framebuffer.
 
+config TITAN2E_SCP
+	bool "Titan 2 Elite SCP host driver"
+	depends on (ARCH_MEDIATEK || COMPILE_TEST) && OF_RESERVED_MEM && HAVE_ARM_SMCCC
+	help
+	  Drives the MT6878 System Companion Processor the way this
+	  phone boots it: the boot loader has already verified and
+	  loaded the firmware, the coprocessor idles behind a secure
+	  release, and only one host may own its mailboxes. This driver
+	  validates the two LK reservations and calibrates the 800 MHz
+	  ULPOSC the coprocessor is clocked from. It starts nothing by
+	  itself: when root writes enable=2 it releases the SCP once,
+	  runs the one-shot mailbox calibration and hands the sensor
+	  channels to its notifier clients, the out-of-tree sensor
+	  transport today. It never resets or reloads firmware; a dead
+	  phase stays dead until the next boot.
+
 endmenu
