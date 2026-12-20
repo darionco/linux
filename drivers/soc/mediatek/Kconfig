@@ -138,6 +138,20 @@ config MTK_APU_PWR
 	  With the module parameter autostart (off by default) the kernel
 	  runs w then r once by itself, autostart_delay seconds (default
 	  20) after the boot has completed.
+config TITAN2E_SCP
+	tristate "Titan 2 Elite SCP host driver"
+	depends on (ARCH_MEDIATEK || COMPILE_TEST) && OF_RESERVED_MEM && HAVE_ARM_SMCCC
+	help
+	  Drives the MT6878 System Companion Processor the way this
+	  phone boots it: the boot loader has already verified and
+	  loaded the firmware, the coprocessor idles behind a secure
+	  release, and only one host may own its mailboxes. This driver
+	  validates the two LK reservations, re-arms the 32 kHz ULPOSC
+	  the firmware times sensors with, releases the SCP once, runs
+	  the one-shot mailbox calibration and then hands the sensor
+	  channels to its notifier clients. It never resets or reloads
+	  firmware; a dead phase stays dead until the next boot.
+
 config MTK_MBOX
 	tristate "MediaTek tinysys mailbox"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
