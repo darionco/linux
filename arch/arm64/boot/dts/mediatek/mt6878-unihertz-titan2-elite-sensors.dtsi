@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Copyright (c) 2026 serlk <22211586+Serlk@users.noreply.github.com>
+ */
+
+/*
+ * The sensor share window the stock bootloader (LK V02.x) allocates as
+ * mblock "reserve-memory-scp-share" and hands to the SCP firmware. The
+ * boot-time host driver validates this exact region, so it is reserved
+ * here, no-map, beside the firmware region the resmem dtsi already
+ * carries at 0xb8000000.
+ */
+&{/reserved-memory} {
+	reserve-memory-scp-share@8f000000 {
+		reg = <0x0 0x8f000000 0x0 0x3a0000>;
+		no-map;
+	};
+};
+
+/ {
+	scp_vlp: syscon@1c012000 {
+		compatible = "unihertz,titan2e-scp-vlp";
+		reg = <0 0x1c012000 0 0x1000>;
+		status = "disabled";
+	};
+
+	scp@1c400000 {
+		ulposc-clksys = <&scp_vlp>;
+		ulposc-cali-ver = "v2";
+		ulposc-cali-target = <800>;
+		ulposc-cali-config = <0x41692c0 0x2400 0x0c>;
+		clocks = <&topckgen CLK_TOP_TCK_26M_MX9>;
+		clock-names = "clk_pll_0";
+		compatible = "unihertz,titan2e-scp";
+		status = "disabled";
+		reg = <0 0x1c400000 0 0x100000>,
+		      <0 0x1cb24000 0 0x1000>,
+		      <0 0x1cb21000 0 0x1000>,
+		      <0 0x1cb30000 0 0x1000>,
+		      <0 0x1cb40000 0 0x1000>,
+		      <0 0x1cb80000 0 0x1000>,
+		      <0 0x1cb60000 0 0x20000>,
+		      <0 0x1cb2a000 0 0x04>,
+		      <0 0x1cba0000 0 0x100>,
+		      <0 0x1cba0100 0 0x04>,
+		      <0 0x1cba010c 0 0x04>,
+		      <0 0x1cb2a020 0 0x04>,
+		      <0 0x1cbb0000 0 0x100>,
+		      <0 0x1cbb0100 0 0x04>,
+		      <0 0x1cbb010c 0 0x04>,
+		      <0 0x1cb2a024 0 0x04>,
+		      <0 0x1cbc0000 0 0x100>,
+		      <0 0x1cbc0100 0 0x04>,
+		      <0 0x1cbc010c 0 0x04>,
+		      <0 0x1cb2a028 0 0x04>,
+		      <0 0x1cbd0000 0 0x100>,
+		      <0 0x1cbd0100 0 0x04>,
+		      <0 0x1cbd010c 0 0x04>,
+		      <0 0x1cb2a02c 0 0x04>,
+		      <0 0x1cbe0000 0 0x100>,
+		      <0 0x1cbe0100 0 0x04>,
+		      <0 0x1cbe010c 0 0x04>,
+		      <0 0x1cb2a030 0 0x04>,
+		      <0 0x1cb50000 0 0x1000>;
+		reg-names = "scp_sram_base", "scp_cfgreg", "scp_clkreg", "scp_cfgreg_core0",
+			    "scp_cfgreg_core1", "scp_bus_tracker", "scp_l1creg", "scp_cfgreg_sec",
+			    "mbox0_base", "mbox0_set", "mbox0_clr", "mbox0_init",
+			    "mbox1_base", "mbox1_set", "mbox1_clr", "mbox1_init",
+			    "mbox2_base", "mbox2_set", "mbox2_clr", "mbox2_init",
+			    "mbox3_base", "mbox3_set", "mbox3_clr", "mbox3_init",
+			    "mbox4_base", "mbox4_set", "mbox4_clr", "mbox4_init",
+			    "scp_cfgreg_ap";
+		interrupts = <GIC_SPI 516 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 517 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 518 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 519 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 520 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 521 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-names = "ipc0", "ipc1", "mbox0", "mbox1", "mbox2", "mbox3";
+		secure-dump = "enable";
+		scp-skip-coredump = "enable";
+		memory-region = <&{/reserved-memory/reserve-memory-scp-share@8f000000}>,
+				<&{/reserved-memory/titan-scp-reserved@b8000000}>;
+		memory-region-names = "share", "firmware";
+		/* <memory id, size, alignment> */
+		scp-mem-tbl = <0x00 0x00 0x00
+				0x01 0xca700 0x00
+				0x02 0x100000 0x00
+				0x03 0x180000 0x00
+				0x05 0xa000 0x00
+				0x07 0x1a000 0x00
+				0x08 0x10000 0x00
+				0x09 0x1000 0x00
+				0x0a 0x2000 0x00
+				0x0b 0x100 0x00
+				0x0c 0x100 0x00
+				0x13 0x200 0x00>;
+	};
+
+	/*
+	 * The infracfg_ao block, which the host driver maps by path for the
+	 * SCP wake-up handshake. The clock driver of
+	 * clock-controller@10001000 owns the block.
+	 */
+	scp-infracfg-ao {
+		status = "disabled";
+		compatible = "unihertz,titan2e-scp-infracfg";
+		reg = <0 0x10001000 0 0x1000>;
+	};
+};
