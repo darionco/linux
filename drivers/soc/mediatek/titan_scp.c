@@ -9,11 +9,79 @@
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/slab.h>
 #include <linux/soc/mediatek/titan_scp.h>
 #include "titan_scp_clock.h"
+#include "titan_scp_logger.h"
 
 static unsigned int enable;
 static bool initialized;
+static bool attempted;
+static bool logger_ack;
+static bool logger_mismatch;
+static struct titan_logger logger;
+
+static int layout_set(const char *val, const struct kernel_param *kp)
+{
+	char *copy __free(kfree) = NULL;
+	u32 layout[4];
+	char *next;
+	unsigned int i;
+
+	if (attempted || logger_ack)
+		return -EBUSY;
+	if (!val || strlen(val) > 64)
+		return -EINVAL;
+	copy = kstrdup(val, GFP_KERNEL);
+	if (!copy)
+		return -ENOMEM;
+	next = copy;
+	for (i = 0; i < ARRAY_SIZE(layout); i++) {
+		char *token = strsep(&next, ",");
+
+		if (!token || kstrtou32(token, 0, &layout[i]))
+			return -EINVAL;
+	}
+	if (next || !titan_log_layout_valid(layout))
+		return -EINVAL;
+	memcpy(logger.layout, layout, sizeof(layout));
+	return 0;
+}
+
+static int layout_get(char *buf, const struct kernel_param *kp)
+{
+	return sysfs_emit(buf, "%#x,%#x,%#x,%#x\n", logger.layout[0], logger.layout[1],
+			  logger.layout[2], logger.layout[3]);
+}
+
+static int logger_set(const char *val, const struct kernel_param *kp)
+{
+	bool requested;
+
+	if (attempted)
+		return -EBUSY;
+	if (!val || kstrtobool(val, &requested) ||
+	    (requested && !titan_log_layout_valid(logger.layout)))
+		return -EINVAL;
+	logger_ack = requested;
+	return 0;
+}
+
+static int logger_state_get(char *buf, const struct kernel_param *kp)
+{
+	if (READ_ONCE(logger_mismatch))
+		return sysfs_emit(buf, "mismatch\n");
+	return sysfs_emit(buf, "%s\n", READ_ONCE(logger.sent) ? "acked" : "off");
+}
+
+static const struct kernel_param_ops logger_state_ops = { .get = logger_state_get };
+module_param_cb(logger_state, &logger_state_ops, NULL, 0444);
+
+static const struct kernel_param_ops layout_ops = { .set = layout_set, .get = layout_get };
+static const struct kernel_param_ops logger_ops = { .set = logger_set, .get = param_get_bool };
+module_param_cb(expected_layout, &layout_ops, NULL, 0600);
+module_param_cb(logger_ack, &logger_ops, &logger_ack, 0600);
+
 static phys_addr_t region_base[20];
 static u32 region_size[20];
 
@@ -73,7 +141,9 @@ enum host_phase { OFF, ARMED, WAIT_READY, READY, WAIT_ACK, ACK, ONLINE, DEAD };
 
 static atomic_t phase = ATOMIC_INIT(OFF);
 static DECLARE_COMPLETION(ready);
-static DECLARE_COMPLETION(ack);
+static DECLARE_COMPLETION(boot_event);
+static enum titan_transport_state transport_state;
+static struct notifier_block *transport_owner;
 static u64 calibration_sent_ns;
 static DEFINE_MUTEX(tx_lock);
 static DEFINE_SPINLOCK(state_lock);
@@ -94,13 +164,15 @@ static void host_dead(int error)
 {
 	int previous;
 
-	scoped_guard(spinlock_irqsave, &state_lock)
+	scoped_guard(spinlock_irqsave, &state_lock) {
 		previous = atomic_xchg(&phase, DEAD);
+		WRITE_ONCE(transport_state, TITAN_FAILED);
+	}
 	if (previous != DEAD) {
 		WRITE_ONCE(enable, 0);
 		pr_err("titan_scp: host dead (%d); no retry\n", error);
 		complete_all(&ready);
-		complete_all(&ack);
+		complete_all(&boot_event);
 	}
 }
 
@@ -109,9 +181,99 @@ static bool online(void)
 	return atomic_read_acquire(&phase) == ONLINE;
 }
 
+enum titan_transport_state titan_scp_transport_state(void)
+{
+	return READ_ONCE(transport_state);
+}
+EXPORT_SYMBOL_GPL(titan_scp_transport_state);
+
+static int state_get(char *buf, const struct kernel_param *kp)
+{
+	static const char * const names[] = { "unclaimed", "claimed", "active", "failed" };
+
+	return sysfs_emit(buf, "%s\n", names[titan_scp_transport_state()]);
+}
+
+static const struct kernel_param_ops state_ops = { .get = state_get };
+module_param_cb(transport_state, &state_ops, NULL, 0444);
+
+static bool transport_available(void)
+{
+	enum titan_transport_state state = titan_scp_transport_state();
+
+	return online() && (state == TITAN_CLAIMED || state == TITAN_ACTIVE);
+}
+
+int titan_scp_claim(struct notifier_block *nb)
+{
+	int ret;
+
+	if (!nb || !nb->notifier_call)
+		return -EINVAL;
+	guard(mutex)(&tx_lock);
+	scoped_guard(spinlock_irqsave, &state_lock) {
+		if (!online())
+			return -ENODEV;
+		if (transport_state == TITAN_FAILED)
+			return -EALREADY;
+		if (transport_state != TITAN_UNCLAIMED)
+			return -EBUSY;
+		transport_owner = nb;
+		WRITE_ONCE(transport_state, TITAN_CLAIMED);
+	}
+	ret = atomic_notifier_chain_register(&sensor_events, nb);
+	if (ret || !online()) {
+		if (!ret)
+			atomic_notifier_chain_unregister(&sensor_events, nb);
+		guard(spinlock_irqsave)(&state_lock);
+		transport_owner = NULL;
+		WRITE_ONCE(transport_state, TITAN_FAILED);
+		return ret ?: -ENODEV;
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(titan_scp_claim);
+
+int titan_scp_activate(struct notifier_block *nb)
+{
+	guard(spinlock_irqsave)(&state_lock);
+	if (!online() || transport_state != TITAN_CLAIMED || !nb || nb != transport_owner)
+		return -ENODEV;
+	WRITE_ONCE(transport_state, TITAN_ACTIVE);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(titan_scp_activate);
+
+void titan_scp_fail(struct notifier_block *nb)
+{
+	guard(spinlock_irqsave)(&state_lock);
+	if (nb && nb == transport_owner)
+		WRITE_ONCE(transport_state, TITAN_FAILED);
+}
+EXPORT_SYMBOL_GPL(titan_scp_fail);
+
+int titan_scp_register(struct notifier_block *nb)
+{
+	return titan_scp_claim(nb);
+}
+EXPORT_SYMBOL_GPL(titan_scp_register);
+
+int titan_scp_unregister(struct notifier_block *nb)
+{
+	guard(mutex)(&tx_lock);
+	scoped_guard(spinlock_irqsave, &state_lock) {
+		if (!nb || nb != transport_owner)
+			return -ENOENT;
+		transport_owner = NULL;
+		WRITE_ONCE(transport_state, TITAN_FAILED);
+	}
+	return atomic_notifier_chain_unregister(&sensor_events, nb);
+}
+EXPORT_SYMBOL_GPL(titan_scp_unregister);
+
 int titan_scp_sensor_region(unsigned int id, phys_addr_t *base, size_t *size)
 {
-	if (!online())
+	if (!transport_available())
 		return -ENODEV;
 	if (!base || !size || (id != 2 && (id < 8 || id > 12)))
 		return -EINVAL;
@@ -120,20 +282,6 @@ int titan_scp_sensor_region(unsigned int id, phys_addr_t *base, size_t *size)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(titan_scp_sensor_region);
-
-int titan_scp_register(struct notifier_block *nb)
-{
-	if (!online())
-		return -ENODEV;
-	return atomic_notifier_chain_register(&sensor_events, nb);
-}
-EXPORT_SYMBOL_GPL(titan_scp_register);
-
-int titan_scp_unregister(struct notifier_block *nb)
-{
-	return atomic_notifier_chain_unregister(&sensor_events, nb);
-}
-EXPORT_SYMBOL_GPL(titan_scp_unregister);
 
 static int awake(u32 bit)
 {
@@ -160,6 +308,76 @@ static int awake(u32 bit)
 	return -ETIMEDOUT;
 }
 
+static void publish_logger_slot(void)
+{
+	lockdep_assert_held(&state_lock);
+	writel(TITAN_LOG_BASE, logger.tcm + TITAN_LOG_SLOT);
+	dsb(sy);
+	WRITE_ONCE(logger.pending, true);
+	pr_debug("titan_scp: logger TCM slot published at %llu ns\n", ktime_get_ns());
+}
+
+static int capture_logger(struct mailbox *box, u64 now)
+{
+	u32 msg[6];
+	unsigned int i;
+	int state;
+
+	for (i = 0; i < ARRAY_SIZE(msg); i++)
+		msg[i] = readl(box->data + 22 * 8 + i * 4);
+	if (msg[0] != TITAN_LOG_INIT)
+		return 0;
+	guard(spinlock_irqsave)(&state_lock);
+	state = atomic_read(&phase);
+	if (logger.captured)
+		return logger_ack ? -EALREADY : 0;
+	pr_debug("titan_scp: logger at %llu ns cmd %#x slot %#x layout=%#x,%#x,%#x,%#x\n",
+		now, msg[0], msg[1], msg[2], msg[3], msg[4], msg[5]);
+	if (!logger_ack) {
+		logger.captured = true;
+		return 0;
+	}
+	if ((state != READY && state != WAIT_ACK) || msg[1] != TITAN_LOG_SLOT)
+		return -EPROTO;
+	logger.captured = true;
+	if (!titan_log_layout_valid(msg + 2) ||
+	    memcmp(msg + 2, logger.layout, sizeof(logger.layout))) {
+		WRITE_ONCE(logger_ack, false);
+		WRITE_ONCE(logger_mismatch, true);
+		pr_warn("titan_scp: logger layout mismatch; no slot or reply, waiting for calibration ACK only\n");
+		return 0;
+	}
+	if (state == WAIT_ACK)
+		publish_logger_slot();
+	return 0;
+}
+
+static int reply_logger(void)
+{
+	static const u32 reply[] = { TITAN_LOG_INIT, TITAN_LOG_BASE, TITAN_LOG_SIZE, 0, 0, 0 };
+	struct mailbox *box = &boxes[1];
+	unsigned int i;
+
+	guard(spinlock_irqsave)(&state_lock);
+	if ((atomic_read(&phase) != WAIT_ACK && atomic_read(&phase) != ACK) ||
+	    !logger_ack || !logger.pending || logger.sent)
+		return -EPROTO;
+	if (readl(box->set) & BIT(0))
+		return -EBUSY;
+	for (i = 0; i < ARRAY_SIZE(reply); i++)
+		writel(reply[i], box->data + i * 4);
+	/* The firmware may read the reply as soon as the pin rings. */
+	mb();
+	writel(BIT(0), box->set);
+	writel(1, logger.dram + 8);
+	/* The slot release must not pass the reply words. */
+	wmb();
+	WRITE_ONCE(logger.pending, false);
+	WRITE_ONCE(logger.sent, true);
+	pr_debug("titan_scp: logger channel 17 submitted at %llu ns\n", ktime_get_ns());
+	return 0;
+}
+
 static int send_words(struct mailbox *box, int pin, const u32 *data, unsigned int words)
 {
 	unsigned int i;
@@ -178,7 +396,9 @@ static int send_words(struct mailbox *box, int pin, const u32 *data, unsigned in
 	if (box == &boxes[2]) {
 		if (atomic_cmpxchg(&phase, READY, WAIT_ACK) != READY)
 			return -EIO;
-	} else if (!online()) {
+		if (logger_ack && logger.captured)
+			publish_logger_slot();
+	} else if (!transport_available()) {
 		return -EIO;
 	}
 	for (i = 0; i < words; i++)
@@ -199,7 +419,7 @@ int titan_scp_send(unsigned int channel, const u32 *data, unsigned int words)
 	    words > (channel == 29 ? 16 : 7))
 		return -EINVAL;
 	guard(mutex)(&tx_lock);
-	if (!online())
+	if (!transport_available())
 		return -ENODEV;
 	ret = send_words(&boxes[1], channel == 29 ? 5 : 13, data, words);
 	if (!ret)
@@ -242,6 +462,8 @@ static irqreturn_t host_irq(int irq, void *arg)
 			goto fault;
 		got_ready = true;
 	}
+	if (n == 3 && (bits & BIT(22)) && !online() && capture_logger(box, now))
+		goto fault;
 	if (n == 4 && (bits & BIT(11))) {
 		u64 sent;
 
@@ -255,7 +477,7 @@ static irqreturn_t host_irq(int irq, void *arg)
 			readl(box->data + 11 * 8), div_u64(now - sent, NSEC_PER_USEC));
 		got_ack = true;
 	}
-	if (n == 3 && online()) {
+	if (n == 3 && transport_available()) {
 		if (bits & BIT(26))
 			deliver(30, 26, 2);
 		if (bits & BIT(27))
@@ -265,8 +487,8 @@ static irqreturn_t host_irq(int irq, void *arg)
 	writel(bits, box->clear);
 	if (got_ready)
 		complete(&ready);
-	if (got_ack)
-		complete(&ack);
+	if (got_ack || (n == 3 && (bits & BIT(22)) && logger_ack))
+		complete(&boot_event);
 	return IRQ_HANDLED;
 fault:
 	disable_irq_nosync(irq);
@@ -327,6 +549,39 @@ fail:
 	return ret;
 }
 
+static int wait_calibration(void)
+{
+	unsigned long start = jiffies;
+	unsigned long deadline = start + msecs_to_jiffies(500);
+	bool grace = false;
+	int ret;
+
+	for (;;) {
+		long left = deadline - jiffies;
+
+		if (left <= 0 || !wait_for_completion_timeout(&boot_event, left)) {
+			if (grace)
+				return -ETIMEDOUT;
+			if (atomic_read(&phase) == WAIT_ACK)
+				pr_debug("titan_scp: 500 ms checkpoint mbox2 set %#x clear %#x\n",
+					  readl(boxes[2].set), readl(boxes[2].clear));
+			deadline = start + msecs_to_jiffies(1500);
+			grace = true;
+			continue;
+		}
+		if (atomic_read(&phase) == DEAD)
+			return -EIO;
+		if (READ_ONCE(logger.pending)) {
+			ret = reply_logger();
+			if (ret)
+				return ret;
+			continue;
+		}
+		if (atomic_read(&phase) == ACK)
+			return READ_ONCE(logger_ack) && !logger.sent ? -EPROTO : 0;
+	}
+}
+
 static int boot_once(void)
 {
 	u32 calibration[2] = { 7, 800 | ((u32)clock_data.trim << 16) };
@@ -353,15 +608,9 @@ static int boot_once(void)
 		return ret;
 	pr_debug("titan_scp: calibration TX ch5 pin1 at %llu ns\n",
 		READ_ONCE(calibration_sent_ns));
-	if (!wait_for_completion_timeout(&ack, msecs_to_jiffies(500))) {
-		if (atomic_read(&phase) == WAIT_ACK)
-			pr_debug("titan_scp: 500 ms checkpoint mbox2 set %#x clear %#x\n",
-				  readl(boxes[2].set), readl(boxes[2].clear));
-		if (!wait_for_completion_timeout(&ack, msecs_to_jiffies(1000)))
-			return -ETIMEDOUT;
-	}
-	if (atomic_read(&phase) != ACK)
-		return -EIO;
+	ret = wait_calibration();
+	if (ret)
+		return ret;
 	return awake(BIT(1));
 }
 
@@ -370,6 +619,13 @@ static int titan_scp_start(void)
 	struct device_node *scp __free(device_node) = of_find_node_by_path("/scp@1c400000");
 	int ret, release;
 
+	if (logger_ack) {
+		void __iomem *tcm = map_bank(scp, 0, 0x1c400000, SZ_1M);
+
+		ret = titan_log_prepare(&logger, tcm, region_base[3], region_size[3]);
+		if (ret)
+			goto dead;
+	}
 	ret = titan_scp_clock_init(&clock_data, scp);
 	if (ret)
 		goto dead;
@@ -401,6 +657,8 @@ static int titan_scp_start(void)
 		if (atomic_cmpxchg(&phase, ACK, ONLINE) != ACK)
 			return -EIO;
 		WRITE_ONCE(enable, 2);
+		if (logger.sent)
+			schedule_delayed_work(&logger.snapshot, msecs_to_jiffies(2500));
 		pr_info("titan_scp: READY and calibration ACK; sensors idle\n");
 		return 0;
 	}
@@ -408,8 +666,6 @@ dead:
 	host_dead(ret);
 	return ret;
 }
-
-static bool attempted;
 
 static int titan_scp_set(const char *val, const struct kernel_param *kp)
 {
