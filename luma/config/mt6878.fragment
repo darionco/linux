@@ -68,3 +68,22 @@ CONFIG_UCLAMP_TASK=y
 CONFIG_UCLAMP_TASK_GROUP=y
 CONFIG_PSTORE_CONSOLE=y
 CONFIG_PSTORE_PMSG=y
+
+# SCP sensor hub stack: tinysys mailbox, rpmsg and IPI transports, the
+# vendor SCP host driver with its log-buffer export, and the sensor hub
+# with its IIO bridge. The scp DT node stays disabled, so the vendor
+# host driver never binds; the built-in driver below owns the one-shot
+# boot and hands the sensor channels to the hub through its notifier
+# ABI.
+CONFIG_MTK_MBOX=m
+CONFIG_RPMSG_MTK_MBOX=m
+CONFIG_MTK_TINYSYS_IPI=m
+CONFIG_MTK_TINYSYS_SCP_SUPPORT=m
+CONFIG_MTK_TINYSYS_SCP_LOGGER_SUPPORT=y
+CONFIG_MTK_SENSOR_SUPPORT=m
+CONFIG_MTK_SENSORHUB=m
+CONFIG_MTK_SENSORHUB_IIO=m
+# One-shot SCP boot, calibration and logger handoff for this phone:
+# built-in because its late_initcall handshake must not depend on
+# module loading ordering after the display comes up.
+CONFIG_TITAN2E_SCP=y
