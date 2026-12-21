@@ -10,6 +10,14 @@ struct titan_scp_message {
 	u32 data[7];
 };
 
+enum titan_transport_state {
+	TITAN_UNCLAIMED, TITAN_CLAIMED, TITAN_ACTIVE, TITAN_FAILED,
+};
+
+enum titan_transport_state titan_scp_transport_state(void);
+int titan_scp_claim(struct notifier_block *nb);
+int titan_scp_activate(struct notifier_block *nb);
+void titan_scp_fail(struct notifier_block *nb);
 int titan_scp_register(struct notifier_block *nb);
 int titan_scp_unregister(struct notifier_block *nb);
 int titan_scp_send(unsigned int channel, const u32 *data, unsigned int words);

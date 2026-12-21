@@ -18,4 +18,4 @@ obj-$(CONFIG_MTK_MBOX) += mtk-mbox.o
 obj-$(CONFIG_MTK_TINYSYS_IPI) += mtk_tinysys_ipi.o
 obj-y += scp/
 obj-y += sensorhub/
-obj-$(CONFIG_TITAN2E_SCP) += titan_scp.o titan_scp_clock.o
+obj-$(CONFIG_TITAN2E_SCP) += titan_scp.o titan_scp_clock.o titan_scp_logger.o
