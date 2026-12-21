@@ -16,22 +16,6 @@
 	compatible = "shared-dma-pool";
 };
 
-&pio {
-	connsys_fem_pins: connsys-fem-pins {
-		/* wlan7207h (2.4 GHz) and wlan7207c (5 GHz) front-end control */
-		/* GPIO37, 39, 189, 191 and 192 are camera power GPIOs on this board. */
-		/* GPIO35 is NFC VEN and must stay a GPIO for native SIM access. */
-		pins-wf0 {
-			pinmux = <0x2101>, <0x2201>, <0x2401>, <0x2801>;
-		};
-		/* GPIO42/43 stay off this list: stock leaves them in GPIO mode
-		 * with Wi-Fi on, and they are the speaker amp I2S4 BCK/LRCK. */
-		pins-wf1 {
-			pinmux = <0x2906>, <0xbe03>, <0x2601>;
-		};
-	};
-};
-
 / {
 	connsys_ldo: connsys-ldo {
 		compatible = "luma,mt6878-connsys-ldo";
@@ -97,8 +81,6 @@
 		/* PMIC regmaps for the connsys LDO mode/RC-control registers */
 		mediatek,mt6363 = <&{/soc@0/spmi@1cc04000/pmic@4}>;
 		mediatek,mt6369 = <&{/soc@0/spmi@1cc04000/pmic@5}>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&connsys_fem_pins>;
 		mt6363_vcn13-supply = <&conn_vcn13>;
 		mt6363_vrfio18-supply = <&conn_vrfio18>;
 		mt6369_vcn33_1-supply = <&conn_vcn33_1>;
