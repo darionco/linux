@@ -68,3 +68,10 @@ CONFIG_UCLAMP_TASK=y
 CONFIG_UCLAMP_TASK_GROUP=y
 CONFIG_PSTORE_CONSOLE=y
 CONFIG_PSTORE_PMSG=y
+
+# One-shot SCP host driver for this phone: built in so the activation
+# service finds its parameter interface before any module loading
+# ordering after the display comes up. Its sensor transport and IIO
+# clients are out-of-tree modules from the Debian kernel-modules
+# package; this kernel carries no in-tree sensor support.
+CONFIG_TITAN2E_SCP=y
