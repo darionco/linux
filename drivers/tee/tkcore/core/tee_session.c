@@ -538,6 +538,7 @@ static int _init_tee_cmd(struct tee_session *sess, struct tee_cmd_io *cmd_io,
 		case TEEC_MEMREF_TEMP_INPUT:
 		case TEEC_MEMREF_TEMP_OUTPUT:
 		case TEEC_MEMREF_TEMP_INOUT:
+			param->size[idx] = op.params[idx].tmpref.size;
 			param->params[idx].shm =
 				tee_context_create_tmpref_buffer(
 				ctx, op.params[idx].tmpref.size,
@@ -571,6 +572,8 @@ static int _init_tee_cmd(struct tee_session *sess, struct tee_cmd_io *cmd_io,
 					goto out;
 				}
 			}
+
+			param->size[idx] = size;
 
 			type = to_memref_type(param->c_shm[idx].flags);
 			if (type == 0)
@@ -676,12 +679,10 @@ static void _update_client_tee_cmd(struct tee_session *sess,
 		case TEEC_MEMREF_TEMP_INOUT:
 			/* Returned updated size */
 			size_new = cmd->param.params[idx].shm->size_req;
-			if (size_new > tmp_op.params[idx].tmpref.size) {
-				pr_warn(
-					"  *** Wrong returned size from %d:%zd > %zd\n",
-					idx, size_new,
-					tmp_op.params[idx].tmpref.size);
-				size_new = tmp_op.params[idx].tmpref.size;
+			if (size_new > cmd->param.size[idx]) {
+				pr_warn("  *** Wrong returned size from %d:%zd > %zd\n",
+					idx, size_new, cmd->param.size[idx]);
+				size_new = cmd->param.size[idx];
 			}
 
 			if (size_new != tmp_op.params[idx].tmpref.size) {
@@ -718,9 +719,11 @@ static void _update_client_tee_cmd(struct tee_session *sess,
 
 			/*
 			 * If we allocated a tmpref buffer,
-			 * copy back data to the user buffer
+			 * copy back data to the user buffer. When the TA asks
+			 * for a bigger one, there is no data.
 			 */
-			if (is_mapped_temp(cmd->param.params[idx].shm->flags)) {
+			if (is_mapped_temp(cmd->param.params[idx].shm->flags) &&
+			    size_new <= cmd->param.size[idx]) {
 				if (parent->buffer && offset <= parent->size &&
 				    size_new <= parent->size - offset) {
 					if (tee_copy_to_user(ctx,
