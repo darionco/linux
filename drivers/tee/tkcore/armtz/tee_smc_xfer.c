@@ -142,8 +142,12 @@ static void do_smc(struct tee_tz *ptee, struct tee_task_ctl *ctl,
 		call_end = ktime_to_us(ktime_get());
 
 		if (r != 0) {
+			/*
+			 * There is no telling whether the TEE had started the
+			 * call, so it may still use the memory of the call.
+			 */
 			pr_warn("Unexpected invoke tee failed with %d\n", r);
-			call->a0 = r;
+			call->a0 = TEESMC_RETURN_ERESUME;
 			goto out;
 		}
 
@@ -449,9 +453,9 @@ static void platform_bl_deinit(struct tee_task_ctl *ctl)
 
 static void waiters_enqueue(struct tee_task_ctl *ctl)
 {
-	/*TODO handle too long time of waiting */
 	atomic_inc(&ctl->nr_waiting_cmds);
-	wait_for_completion(&ctl->smc_comp);
+	if (!wait_for_completion_timeout(&ctl->smc_comp, HZ))
+		atomic_dec_if_positive(&ctl->nr_waiting_cmds);
 }
 
 static void waiters_dequeue(struct tee_task_ctl *ctl)
@@ -460,16 +464,25 @@ static void waiters_dequeue(struct tee_task_ctl *ctl)
 		complete(&ctl->smc_comp);
 }
 
+/*
+ * Returns with TEESMC_RETURN_ETHREAD_LIMIT when the TEE had no thread for the
+ * call for a while and @may_give_up is set.
+ */
 void run_tee_task(struct tee_tz *ptee,
 				struct invoke_tee_response *tee_req_resp,
-				struct tee_task_cpu_affinity *aff)
+				struct tee_task_cpu_affinity *aff,
+				bool may_give_up)
 {
 	/* NOTE!!! we remove the e_lock_teez(ptee) here !!!! */
 	unsigned long orig_a0 = (unsigned long) tee_req_resp->a0;
+	unsigned long deadline = jiffies + 3 * HZ;
 
 	for (;;) {
 		submit_tee_task(ptee, &tee_task_ctl, aff, tee_req_resp);
 		if (tee_req_resp->a0 == TEESMC_RETURN_ETHREAD_LIMIT) {
+			/* Not started, so nothing in the TEE waits for us */
+			if (may_give_up && time_after_eq(jiffies, deadline))
+				break;
 			waiters_enqueue(&tee_task_ctl);
 			tee_req_resp->a0 = orig_a0;
 		} else {

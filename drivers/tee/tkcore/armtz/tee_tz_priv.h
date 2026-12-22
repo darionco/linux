@@ -58,7 +58,8 @@ int tkcore_invoke(struct tee_tz *ptee, uint32_t fid,
 		  unsigned long a4, struct invoke_tee_response *tee_resp);
 void run_tee_task(struct tee_tz *ptee,
 		struct invoke_tee_response *req_resp,
-		struct tee_task_cpu_affinity *aff);
+		struct tee_task_cpu_affinity *aff,
+		bool may_give_up);
 
 int tee_init_task(void);
 void tee_exit_task(void);

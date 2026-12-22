@@ -243,6 +243,9 @@ struct tee_cmd {
 	struct tee_shm *ta;
 	struct tee_data param;
 
+	/* the TEE may still use the memory above, so it must not be freed */
+	bool lost;
+
 	uint32_t login_method;
 	uint8_t login_identity[16];
 };
