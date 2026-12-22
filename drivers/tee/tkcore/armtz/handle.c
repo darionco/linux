@@ -24,6 +24,13 @@
  */
 #define HANDLE_DB_INITIAL_MAX_PTRS	4
 
+void handle_db_init(struct handle_db *db)
+{
+	mutex_init(&db->lock);
+	db->ptrs = NULL;
+	db->max_ptrs = 0;
+}
+
 void handle_db_destroy(struct handle_db *db)
 {
 	if (db) {
@@ -41,6 +48,8 @@ int handle_get(struct handle_db *db, void *ptr)
 
 	if (!db || !ptr)
 		return -1;
+
+	guard(mutex)(&db->lock);
 
 	/* Try to find an empty location */
 	for (n = 0; n < db->max_ptrs; n++) {
@@ -72,7 +81,12 @@ void *handle_put(struct handle_db *db, int handle)
 {
 	void *p;
 
-	if (!db || handle < 0 || (unsigned int) handle >= db->max_ptrs)
+	if (!db || handle < 0)
+		return NULL;
+
+	guard(mutex)(&db->lock);
+
+	if ((unsigned int) handle >= db->max_ptrs)
 		return NULL;
 
 	p = db->ptrs[handle];
@@ -82,7 +96,12 @@ void *handle_put(struct handle_db *db, int handle)
 
 void *handle_lookup(struct handle_db *db, int handle)
 {
-	if (!db || handle < 0 || (unsigned int) handle >= db->max_ptrs)
+	if (!db || handle < 0)
+		return NULL;
+
+	guard(mutex)(&db->lock);
+
+	if ((unsigned int) handle >= db->max_ptrs)
 		return NULL;
 
 	return db->ptrs[handle];

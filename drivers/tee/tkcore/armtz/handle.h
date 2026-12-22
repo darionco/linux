@@ -15,12 +15,15 @@
 #ifndef TEE_HANDLE_H
 #define TEE_HANDLE_H
 
+#include <linux/mutex.h>
+
 struct handle_db {
+	struct mutex lock; /* protects the members below */
 	void **ptrs;
 	unsigned int max_ptrs;
 };
 
-#define HANDLE_DB_INITIALIZER { NULL, 0 }
+void handle_db_init(struct handle_db *db);
 
 /*
  * Frees all internal data structures of the database, but does not free
