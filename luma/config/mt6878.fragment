@@ -46,6 +46,13 @@ CONFIG_INPUT_MT6363_KEYS=y
 # MT6369 VIBR rail vibration motor.
 CONFIG_INPUT_REGULATOR_HAPTIC=y
 
+# Fingerprint reader: the TrustKernel TEE behind FF-A, and power, reset and
+# interrupt of the FocalTech sensor. Modules, because user space decides when
+# to start the TEE (modprobe ffa-module tkcore_drv).
+CONFIG_ARM_FFA_TRANSPORT=m
+CONFIG_TRUSTKERNEL_TEE_SUPPORT=m
+CONFIG_FINGERPRINT_FOCALTECH=m
+
 # Keyboard matrix (aw9523b) and the AW36404 torch/keyboard LED.
 CONFIG_KEYBOARD_AW9523B=y
 CONFIG_LEDS_AW36404=y
