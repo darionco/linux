@@ -20,23 +20,28 @@
 #include <linux/workqueue.h>
 
 #define MT6375_REG_CHG_TOP1	0x20
+#define MT6375_REG_CHG_TOP2	0x21
 #define MT6375_REG_CHG_AICR	0x22
 #define MT6375_REG_CHG_MIVR	0x23
 #define MT6375_REG_CHG_VCHG	0x25
 #define MT6375_REG_CHG_ICHG	0x26
 #define MT6375_REG_CHG_EOC	0x28
+#define MT6375_REG_CHG_WDT	0x2a
 #define MT6375_REG_CHG_STAT	0x34
 #define MT6375_REG_BC12_FUNC	0x50
 #define MT6375_REG_BC12_STAT	0x51
 #define MT6375_REG_CHG_STAT0	0xe0
 
 #define MT6375_CHG_EN		BIT(0)
+#define MT6375_VBUS_OV_MASK	GENMASK(1, 0)
+#define MT6375_VBUS_OV_14V5	3
 #define MT6375_AICR_MASK	GENMASK(6, 0)
 #define MT6375_MIVR_MASK	GENMASK(6, 0)
 #define MT6375_CV_MASK		GENMASK(6, 0)
 #define MT6375_ICHG_MASK	GENMASK(5, 0)
 #define MT6375_IEOC_MASK	GENMASK(7, 4)
 #define MT6375_TE		BIT(1)
+#define MT6375_WDT_EN		BIT(3)
 #define MT6375_IC_STAT_MASK	GENMASK(3, 0)
 #define MT6375_BC12_EN		BIT(7)
 #define MT6375_PORT_STAT_MASK	GENMASK(3, 0)
@@ -70,14 +75,15 @@ enum {
 /*
  * Limits from the stock mt6375-chg and charger nodes. Stock charges to
  * battery_cv 4.50 V (stepped to 4.53 V); CV stays below it. The input and
- * charge currents stay below stock for every port type.
+ * charge currents never exceed stock for any port type.
  */
 #define MT6375_CV_UV		4450000
 /* CV while the battery temperature is unknown: the stock CV for a warm cell. */
 #define MT6375_SAFE_CV_UV	4100000
 #define MT6375_MIVR_UV		4400000
 #define MT6375_IEOC_UA		150000
-#define MT6375_ICHG_MAX_UA	2000000
+#define MT6375_ICHG_MAX_UA	2050000
+#define MT6375_AICR_MAX_UA	3000000
 #define MT6375_SDP_UA		500000
 #define MT6375_CDP_UA		1500000
 #define MT6375_DCP_UA		1500000
@@ -117,7 +123,10 @@ struct mt6375_chg {
 	struct delayed_work temp_work;
 	enum power_supply_usb_type usb_type;
 	int health;
-	unsigned int input_ua;
+	unsigned int bc12_ua;	/* what the BC1.2 port type allows */
+	unsigned int typec_ua;	/* what the Type-C port allows, 0 if unknown */
+	bool protection_ok;	/* OVP and watchdog are set as on stock */
+	bool faulted;		/* OVP or watchdog event: no charging until reboot */
 	bool cool;
 	bool temp_valid;	/* a battery temperature allows full charging */
 	bool policy_retry;	/* the last temperature policy was not applied */
@@ -160,14 +169,19 @@ static int mt6375_chg_read(struct mt6375_chg *chg, unsigned int reg,
 	return ret;
 }
 
-static int mt6375_chg_set_current(struct mt6375_chg *chg, unsigned int uA)
+/*
+ * BC1.2 and Type-C each state what the source can supply, so the higher one
+ * applies. Everything that is needed to trust them has to be known; if any of
+ * it is missing the input stays at 500 mA.
+ */
+static int mt6375_chg_set_current(struct mt6375_chg *chg, unsigned int bc12_ua)
 {
-	unsigned int ichg;
+	unsigned int uA = MT6375_SDP_UA, ichg;
 	int ret;
 
-	chg->input_ua = uA;
-	if (!chg->temp_valid)
-		uA = MT6375_SDP_UA;
+	chg->bc12_ua = bc12_ua;
+	if (chg->online && chg->protection_ok && chg->temp_valid && chg->typec_ua)
+		uA = min(max(bc12_ua, chg->typec_ua), MT6375_AICR_MAX_UA);
 	ichg = min_t(unsigned int, uA, chg->cool ? MT6375_COOL_ICHG_UA :
 						   MT6375_ICHG_MAX_UA);
 	ret = mt6375_chg_write(chg, MT6375_REG_CHG_AICR, MT6375_AICR_MASK,
@@ -240,7 +254,7 @@ static int mt6375_chg_apply_port(struct mt6375_chg *chg, unsigned int port)
 		return -EAGAIN;
 	}
 
-	dev_info(chg->dev, "port type %u, input %u uA\n", port, uA);
+	dev_dbg(chg->dev, "port type %u, BC1.2 limit %u uA\n", port, uA);
 	ret = mt6375_chg_set_current(chg, uA);
 	if (ret)
 		return ret;
@@ -275,6 +289,10 @@ static void mt6375_chg_attach_work(struct work_struct *work)
 	if (online == chg->online)
 		goto out_unlock;
 	chg->online = online;
+	if (!online) {
+		chg->typec_ua = 0;
+		chg->bc12_ua = MT6375_SDP_UA;
+	}
 	/* The battery may have changed state while no source was attached. */
 	chg->temp_valid = false;
 	chg->blind = false;
@@ -346,7 +364,7 @@ static int mt6375_chg_apply_policy(struct mt6375_chg *chg, bool charge)
 	cv = mt6375_chg_write(chg, MT6375_REG_CHG_VCHG, MT6375_CV_MASK,
 			      &mt6375_cv_range, chg->temp_valid ?
 			      MT6375_CV_UV : MT6375_SAFE_CV_UV);
-	ret = mt6375_chg_set_current(chg, chg->input_ua);
+	ret = mt6375_chg_set_current(chg, chg->bc12_ua);
 	if (cv)
 		ret = cv;
 	if (ret) {
@@ -355,7 +373,7 @@ static int mt6375_chg_apply_policy(struct mt6375_chg *chg, bool charge)
 	}
 
 	return regmap_update_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_CHG_EN,
-				  charge ? MT6375_CHG_EN : 0);
+				  charge && !chg->faulted ? MT6375_CHG_EN : 0);
 }
 
 /*
@@ -531,6 +549,49 @@ static const enum power_supply_property mt6375_chg_properties[] = {
 	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
 };
 
+/*
+ * The Type-C port driver sets the input current limit to what the source
+ * advertises on CC, and to 0 when that is not known (any more).
+ */
+static int mt6375_chg_set_property(struct power_supply *psy,
+				   enum power_supply_property psp,
+				   const union power_supply_propval *val)
+{
+	struct mt6375_chg *chg = power_supply_get_drvdata(psy);
+	unsigned int stat;
+	int ret;
+
+	if (psp != POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT ||
+	    val->intval < 0 || val->intval > MT6375_AICR_MAX_UA)
+		return -EINVAL;
+
+	mutex_lock(&chg->lock);
+	chg->typec_ua = 0;
+	if (val->intval && chg->online && chg->protection_ok &&
+	    !regmap_read(chg->regmap, MT6375_REG_CHG_STAT0, &stat) &&
+	    (stat & MT6375_PWR_RDY))
+		chg->typec_ua = val->intval;
+	/* A source the Type-C port does not vouch for loses its BC1.2 limit. */
+	if (!chg->typec_ua)
+		chg->bc12_ua = MT6375_SDP_UA;
+
+	ret = mt6375_chg_set_current(chg, chg->bc12_ua);
+	if (ret) {
+		chg->typec_ua = 0;
+		mt6375_chg_force_default(chg);
+	} else if (chg->typec_ua) {
+		/* The fuel gauge may have come up since the last poll. */
+		if (!chg->temp_valid && chg->health == POWER_SUPPLY_HEALTH_GOOD)
+			mod_delayed_work(system_dfl_wq, &chg->temp_work, HZ);
+	} else if (val->intval) {
+		ret = -EAGAIN;
+	}
+	mutex_unlock(&chg->lock);
+
+	power_supply_changed(psy);
+	return ret;
+}
+
 static const struct power_supply_desc mt6375_chg_psy_desc = {
 	.name = "mt6375-charger",
 	.type = POWER_SUPPLY_TYPE_USB,
@@ -541,13 +602,38 @@ static const struct power_supply_desc mt6375_chg_psy_desc = {
 	.properties = mt6375_chg_properties,
 	.num_properties = ARRAY_SIZE(mt6375_chg_properties),
 	.get_property = mt6375_chg_get_property,
+	.set_property = mt6375_chg_set_property,
 };
 
 static irqreturn_t mt6375_chg_attach_irq(int irq, void *data)
 {
 	struct mt6375_chg *chg = data;
 
+	/* The next source may be weaker: drop to 500 mA before anything else. */
+	mutex_lock(&chg->lock);
+	chg->typec_ua = 0;
+	chg->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	mt6375_chg_force_default(chg);
+	mutex_unlock(&chg->lock);
+
 	mod_delayed_work(system_dfl_wq, &chg->attach_work, 0);
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t mt6375_chg_fault_irq(int irq, void *data)
+{
+	struct mt6375_chg *chg = data;
+
+	mutex_lock(&chg->lock);
+	chg->protection_ok = false;
+	chg->faulted = true;
+	chg->typec_ua = 0;
+	mt6375_chg_set_current(chg, MT6375_SDP_UA);
+	mt6375_chg_hold(chg);
+	mutex_unlock(&chg->lock);
+
+	dev_err(chg->dev, "VBUS overvoltage or watchdog event, no charging until reboot\n");
+	power_supply_changed(chg->psy);
 	return IRQ_HANDLED;
 }
 
@@ -575,7 +661,21 @@ static irqreturn_t mt6375_chg_bc12_irq(int irq, void *data)
 
 static int mt6375_chg_init(struct mt6375_chg *chg)
 {
+	unsigned int top2, wdt;
 	int ret;
+
+	/*
+	 * The driver changes neither the VBUS overvoltage threshold nor the
+	 * watchdog, which it does not service. Other values than on stock
+	 * mean the chip is not in the state the limits here were chosen for.
+	 */
+	chg->protection_ok =
+		!regmap_read(chg->regmap, MT6375_REG_CHG_TOP2, &top2) &&
+		!regmap_read(chg->regmap, MT6375_REG_CHG_WDT, &wdt) &&
+		(top2 & MT6375_VBUS_OV_MASK) == MT6375_VBUS_OV_14V5 &&
+		!(wdt & MT6375_WDT_EN);
+	if (!chg->protection_ok)
+		dev_warn(chg->dev, "unexpected VBUS OVP or watchdog setting, limiting to 500 mA\n");
 
 	ret = mt6375_chg_write(chg, MT6375_REG_CHG_VCHG, MT6375_CV_MASK,
 			       &mt6375_cv_range, MT6375_SAFE_CV_UV);
@@ -610,6 +710,8 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 		{ "pwr-rdy", mt6375_chg_attach_irq },
 		{ "detach", mt6375_chg_attach_irq },
 		{ "bc12-dn", mt6375_chg_bc12_irq },
+		{ "vbus-ov", mt6375_chg_fault_irq },
+		{ "wdt", mt6375_chg_fault_irq },
 	};
 	struct mt6375_chg *chg;
 	int i, irq, ret;
