@@ -101,15 +101,14 @@ struct tee *tee_get_tee(const char *devname)
 	struct tee_user_device *tee_udev;
 	struct device *device;
 
-	if (!devname)
+	/* The class is not known before the first device node exists */
+	if (!devname || !misc_class)
 		return NULL;
 
 	device = class_find_device(misc_class, NULL,
 		(void *) devname, device_match_name);
-	if (!device) {
-		pr_err("can't find device [%s]\n", devname);
+	if (!device)
 		return NULL;
-	}
 
 	tee_udev = container_of(dev_get_drvdata(device),
 		struct tee_user_device, misc);

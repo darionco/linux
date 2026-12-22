@@ -21,9 +21,11 @@
 #include <linux/string.h>
 #include <linux/io.h>
 #include <linux/clk.h>
+#include <linux/cpu.h>
 #include <linux/of_clk.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/smp.h>
 
 #include <linux/tee_clkmgr.h>
 #include <linux/tee_fp.h>
@@ -70,9 +72,25 @@ int tee_clkmgr_handle(uint32_t token, uint32_t op)
 }
 EXPORT_SYMBOL(tee_clkmgr_handle);
 
-int tee_spi_transfer(void *conf, uint32_t conf_size,
-	void *inbuf, void *outbuf, uint32_t size)
+bool tee_spi_available(void)
 {
+	return tee_get_tee(TEE_TZ_DEVICE_NAME);
+}
+EXPORT_SYMBOL(tee_spi_available);
+
+struct tee_spi_xfer {
+	void *conf;
+	uint32_t conf_size;
+	void *inbuf;
+	void *outbuf;
+	uint32_t size;
+};
+
+static int do_spi_transfer(void *data)
+{
+	struct tee_spi_xfer *xfer = data;
+	void *conf = xfer->conf, *inbuf = xfer->inbuf, *outbuf = xfer->outbuf;
+	uint32_t conf_size = xfer->conf_size, size = xfer->size;
 	struct TEEC_Context context;
 	struct TEEC_Session session;
 	struct TEEC_Operation op;
@@ -139,6 +157,28 @@ int tee_spi_transfer(void *conf, uint32_t conf_size,
 	TEEC_FinalizeContext(&context);
 
 	return r;
+}
+
+/* On a big CPU, like the rest of the calls that the kernel makes itself */
+int tee_spi_transfer(void *conf, uint32_t conf_size,
+	void *inbuf, void *outbuf, uint32_t size)
+{
+	struct tee_spi_xfer xfer = {
+		.conf = conf,
+		.conf_size = conf_size,
+		.inbuf = inbuf,
+		.outbuf = outbuf,
+		.size = size,
+	};
+	int cpu;
+
+	cpus_read_lock();
+	cpu = tee_online_big_cpu();
+	cpus_read_unlock();
+	if (cpu < 0)
+		return cpu;
+
+	return smp_call_on_cpu(cpu, do_spi_transfer, &xfer, false);
 }
 EXPORT_SYMBOL(tee_spi_transfer);
 
