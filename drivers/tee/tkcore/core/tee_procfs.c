@@ -673,7 +673,7 @@ static int init_klog(struct klog *klog, struct tee *tee)
 
 	klog->ts = kthread_run(logd,
 				(void *) klog, "tee-log");
-	if (klog->ts == NULL) {
+	if (IS_ERR(klog->ts)) {
 		pr_err("Failed to create kthread\n");
 		goto err_free_irq;
 	}
