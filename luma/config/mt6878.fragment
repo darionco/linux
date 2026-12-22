@@ -75,6 +75,14 @@ CONFIG_COMMON_CLK_MT6878_MMSYS=y
 CONFIG_DRM_MEDIATEK=m
 CONFIG_PHY_MTK_MIPI_DSI=m
 CONFIG_DRM_PANEL_UNIHERTZ_TITAN2E_MAIN=m
+# CPU DVFS through the MCUPM firmware engine, thermal monitoring and
+# throttling through LVTS, and the efuse copy LK passes for calibration.
+# Built in: cpufreq and the cooling device must exist before rootfs, and
+# LVTS must not miss a thermal excursion on module load order.
+CONFIG_ARM_MEDIATEK_CPUFREQ_HW=y
+CONFIG_MTK_THERMAL=y
+CONFIG_MTK_LVTS_THERMAL=y
+CONFIG_NVMEM_MTK_DEVINFO=y
 
 # Mobile scheduling and crash retention.
 CONFIG_UCLAMP_TASK=y
