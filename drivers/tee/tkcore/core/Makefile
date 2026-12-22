@@ -32,6 +32,5 @@ tkcore-y := \
 	tee_sysfs.o \
 	tee_kernel_api.o \
 	tee_wait_queue.o \
-	tee_procfs.o
-
-tkcore-$(if $(filter y m,$(CONFIG_TRUSTKERNEL_TEE_FP_SUPPORT)),y,n) += peridev.o
+	tee_procfs.o \
+	peridev.o

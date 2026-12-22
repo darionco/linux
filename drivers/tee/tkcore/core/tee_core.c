@@ -943,8 +943,6 @@ int tee_core_add(struct tee *tee)
 	if (rc)
 		goto err_deinit_procfs;
 
-	tee_peridev_init();
-
 	list_for_each_entry(tee_udev, &tee->udevs, le) {
 		pr_info(
 			"TKCore misc: Register the misc device \"%s\" (id=%d,minor=%d)\n",
@@ -975,8 +973,6 @@ int tee_core_del(struct tee *tee)
 
 	if (!tee)
 		return 0;
-
-	tee_peridev_exit();
 
 	tee_cleanup_sysfs(tee);
 
