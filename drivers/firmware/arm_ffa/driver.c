@@ -36,6 +36,7 @@
 #include <linux/module.h>
 #include <linux/mm.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
 #include <linux/scatterlist.h>
@@ -125,32 +126,57 @@ static struct ffa_drv_info *drv_info;
 static struct platform_device *ffa_pdev;
 
 /*
+ * Machines whose firmware misbehaves once it has been offered a newer FF-A
+ * version than v1.0.
+ */
+static const struct of_device_id ffa_v1_0_machines[] = {
+	/*
+	 * Answers an offer of v1.2 with v1.0, then fails
+	 * FFA_PARTITION_INFO_GET with the undefined status -24. Offered v1.0,
+	 * it lists its partitions.
+	 */
+	{ .compatible = "unihertz,titan2-elite" },
+	{ }
+};
+
+/* The version offered to the firmware */
+static u32 ffa_driver_version(void)
+{
+	if (of_machine_device_match(ffa_v1_0_machines))
+		return FFA_VERSION_1_0;
+
+	return FFA_DRIVER_VERSION;
+}
+
+/*
  * The driver must be able to support all the versions from the earliest
  * supported FFA_MIN_VERSION to the latest supported FFA_DRIVER_VERSION.
  * The specification states that if firmware supports a FFA implementation
  * that is incompatible with and at a greater version number than specified
- * by the caller(FFA_DRIVER_VERSION passed as parameter to FFA_VERSION),
+ * by the caller(ffa_driver_version() passed as parameter to FFA_VERSION),
  * it must return the NOT_SUPPORTED error code.
  */
 static u32 ffa_compatible_version_find(u32 version)
 {
+	u32 drv_version = ffa_driver_version();
 	u16 major = FFA_MAJOR_VERSION(version), minor = FFA_MINOR_VERSION(version);
-	u16 drv_major = FFA_MAJOR_VERSION(FFA_DRIVER_VERSION);
-	u16 drv_minor = FFA_MINOR_VERSION(FFA_DRIVER_VERSION);
+	u16 drv_major = FFA_MAJOR_VERSION(drv_version);
+	u16 drv_minor = FFA_MINOR_VERSION(drv_version);
 
 	if ((major < drv_major) || (major == drv_major && minor <= drv_minor))
 		return version;
 
 	pr_info("Firmware version higher than driver version, downgrading\n");
-	return FFA_DRIVER_VERSION;
+	return drv_version;
 }
 
 static int ffa_version_check(u32 *version)
 {
+	u32 drv_version = ffa_driver_version();
 	ffa_value_t ver;
 
 	invoke_ffa_fn((ffa_value_t){
-		      .a0 = FFA_VERSION, .a1 = FFA_DRIVER_VERSION,
+		      .a0 = FFA_VERSION, .a1 = drv_version,
 		      }, &ver);
 
 	if ((s32)ver.a0 == FFA_RET_NOT_SUPPORTED) {
@@ -158,11 +184,11 @@ static int ffa_version_check(u32 *version)
 		return -EOPNOTSUPP;
 	}
 
-	if (FFA_MAJOR_VERSION(ver.a0) > FFA_MAJOR_VERSION(FFA_DRIVER_VERSION)) {
+	if (FFA_MAJOR_VERSION(ver.a0) > FFA_MAJOR_VERSION(drv_version)) {
 		pr_err("Incompatible v%d.%d! Latest supported v%d.%d\n",
 		       FFA_MAJOR_VERSION(ver.a0), FFA_MINOR_VERSION(ver.a0),
-		       FFA_MAJOR_VERSION(FFA_DRIVER_VERSION),
-		       FFA_MINOR_VERSION(FFA_DRIVER_VERSION));
+		       FFA_MAJOR_VERSION(drv_version),
+		       FFA_MINOR_VERSION(drv_version));
 		return -EINVAL;
 	}
 
@@ -174,8 +200,8 @@ static int ffa_version_check(u32 *version)
 		return -EINVAL;
 	}
 
-	pr_info("Driver version %d.%d\n", FFA_MAJOR_VERSION(FFA_DRIVER_VERSION),
-		FFA_MINOR_VERSION(FFA_DRIVER_VERSION));
+	pr_info("Driver version %d.%d\n", FFA_MAJOR_VERSION(drv_version),
+		FFA_MINOR_VERSION(drv_version));
 	pr_info("Firmware version %d.%d found\n", FFA_MAJOR_VERSION(ver.a0),
 		FFA_MINOR_VERSION(ver.a0));
 	*version = ffa_compatible_version_find(ver.a0);
