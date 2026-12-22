@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/firmware/trustkernel,tkcore.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: TrustKernel trusted execution environment
+
+maintainers:
+  - Dario Segura <darionco.dev@gmail.com>
+
+description:
+  TrustKernel is a trusted execution environment (TEE) for Arm processors. The
+  operating system finds and calls it through FF-A. This node describes what
+  FF-A cannot tell, which are the resources that the operating system has to
+  provide.
+
+properties:
+  $nodename:
+    const: trustkernel
+
+  compatible:
+    const: trustkernel,tkcore
+
+  memory-region:
+    maxItems: 1
+    description:
+      Memory shared with the TEE. It must be reserved with no-map.
+
+  interrupts:
+    maxItems: 1
+    description: Raised by the TEE when it has written to its log.
+
+  clocks:
+    maxItems: 1
+
+  clock-names:
+    items:
+      - const: spi1
+    description:
+      Bus clock of the SPI controller that the TEE drives by itself. It asks
+      the operating system to switch the clock.
+
+  trustkernel,log-uart:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The UART that the TEE prints to. Its clocks must run whenever the TEE
+      may run, because the TEE waits for the UART.
+
+required:
+  - compatible
+  - memory-region
+
+additionalProperties: false
+
+examples:
+  - |
+    firmware {
+        trustkernel {
+            compatible = "trustkernel,tkcore";
+            clocks = <&pericfg_ao 10>;
+            clock-names = "spi1";
+            memory-region = <&tee_shm>;
+            trustkernel,log-uart = <&uart0>;
+        };
+    };
