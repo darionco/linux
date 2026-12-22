@@ -62,24 +62,6 @@ MODULE_PARM_DESC(cmd_async_cursor,
 		 "Command mode: allow asynchronous cursor plane updates (default N)");
 
 /*
- * DRM_CAP_SYNCOBJ on the KMS device. The sync object ioctls are implemented
- * by the DRM core and need nothing from this driver, but compositors (Smithay:
- * DrmCompositor::new, supports_fencing) take the capability as the condition
- * for passing render fences as IN_FENCE_FD instead of blocking on the GPU in
- * their main loop before each commit. On a system where the render device is
- * separate from this display device the capability is what unlocks the
- * asynchronous path. Read at module load.
- */
-/*
- * Measured on the Titan 2 (GTK4 frame probe): with DRIVER_SYNCOBJ
- * the compositor passes IN_FENCE_FD instead of waiting for the GPU in its
- * main thread, long frames per minute went from 17 to 3.
- */
-static bool mtk_drm_syncobj = true;
-module_param_named(syncobj, mtk_drm_syncobj, bool, 0444);
-MODULE_PARM_DESC(syncobj, "Advertise DRIVER_SYNCOBJ on the KMS device (default Y; compositors then pass IN_FENCE_FD on every frame)");
-
-/*
  * As drm_atomic_helper_commit_tail_rpm(), but wait for the page flips
  * instead of the next vblank: the CRTC completes a flip once the hardware
  * has taken the new configuration. A command mode CRTC counts vblanks with
@@ -107,6 +89,10 @@ static void mtk_drm_atomic_commit_tail(struct drm_atomic_commit *state)
 }
 
 static const struct drm_mode_config_helper_funcs mtk_drm_mode_config_helpers = {
+	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
+};
+
+static const struct drm_mode_config_helper_funcs mtk_drm_cmd_mode_config_helpers = {
 	.atomic_commit_tail = mtk_drm_atomic_commit_tail,
 };
 
@@ -122,7 +108,7 @@ mtk_drm_mode_fb_create(struct drm_device *dev,
 		return ERR_PTR(-EINVAL);
 
 	/* front buffer rendering (fbdev, DIRTYFB) has to send frames */
-	if (priv->data->fb_dirty)
+	if (priv->data->cmd_mode)
 		return drm_gem_fb_create_with_dirty(dev, file, info, cmd);
 
 	return drm_gem_fb_create(dev, file, info, cmd);
@@ -354,7 +340,7 @@ static const struct mtk_mmsys_driver_data mt6878_mmsys_driver_data = {
 	.main_path = mt6878_mtk_ddp_main,
 	.main_len = ARRAY_SIZE(mt6878_mtk_ddp_main),
 	.mmsys_dev_num = 1,
-	.fb_dirty = true,
+	.cmd_mode = true,
 };
 
 static const struct mtk_mmsys_driver_data mt8173_mmsys_driver_data = {
@@ -579,7 +565,10 @@ static int mtk_drm_kms_init(struct drm_device *drm)
 	drm->mode_config.max_width = 4096;
 	drm->mode_config.max_height = 4096;
 	drm->mode_config.funcs = &mtk_drm_mode_config_funcs;
-	drm->mode_config.helper_private = &mtk_drm_mode_config_helpers;
+	if (private->data->cmd_mode)
+		drm->mode_config.helper_private = &mtk_drm_cmd_mode_config_helpers;
+	else
+		drm->mode_config.helper_private = &mtk_drm_mode_config_helpers;
 
 	for (i = 0; i < private->data->mmsys_dev_num; i++) {
 		drm->dev_private = private->all_drm_private[i];
@@ -694,9 +683,9 @@ static void mtk_drm_kms_deinit(struct drm_device *drm)
 
 DEFINE_DRM_GEM_FOPS(mtk_drm_fops);
 
-/* not const: DRIVER_SYNCOBJ is added at module init (mtk_drm_syncobj) */
-static struct drm_driver mtk_drm_driver = {
-	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC,
+static const struct drm_driver mtk_drm_driver = {
+	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC |
+			   DRIVER_SYNCOBJ,
 
 	DRM_GEM_DMA_DRIVER_OPS,
 	DRM_FBDEV_DMA_DRIVER_OPS,
@@ -746,6 +735,15 @@ static int mtk_drm_bind(struct device *dev)
 		ret = PTR_ERR(drm);
 		goto err_put_dev;
 	}
+
+	/*
+	 * The sync object ioctls need nothing from this driver, but Wayland
+	 * compositors take the capability as the condition for passing render
+	 * fences with a commit instead of waiting for the GPU before it. Offered
+	 * only where that was tested.
+	 */
+	if (!private->data->cmd_mode)
+		drm->driver_features &= ~DRIVER_SYNCOBJ;
 
 	private->drm_master = true;
 	drm->dev_private = private;
@@ -1400,9 +1398,6 @@ static struct platform_driver * const mtk_drm_drivers[] = {
 
 static int __init mtk_drm_init(void)
 {
-	if (mtk_drm_syncobj)
-		mtk_drm_driver.driver_features |= DRIVER_SYNCOBJ;
-
 	return platform_register_drivers(mtk_drm_drivers,
 					 ARRAY_SIZE(mtk_drm_drivers));
 }
