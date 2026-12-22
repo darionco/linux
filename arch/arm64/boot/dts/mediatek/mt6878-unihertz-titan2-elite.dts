@@ -397,6 +397,7 @@
 		nvmem-cells = <&shader_present>;
 		nvmem-cell-names = "shader-present";
 		power-domains = <&gpufreq>;
+		#cooling-cells = <2>;
 	};
 
 	mmc1: mmc@11240000 {
@@ -897,3 +898,55 @@
 	mediatek,ufs-rtff-mtcmos;
 };
 
+
+/*
+ * The boot firmware starts and calibrates the LVTS controllers. The sensors
+ * are those of the stock device tree: 14 on the MCU domain, 9 on the AP
+ * one. Its GPU sensor (0x13ff0000) is not started for Linux, so the SoC
+ * zones stand in for it: they throttle the GPU next to the big cluster.
+ */
+&lvts_ap {
+	status = "okay";
+};
+
+&lvts_mcu {
+	status = "okay";
+};
+
+&thermal_zones {
+	soc-bot0-thermal {
+		cooling-maps {
+			map1 {
+				trip = <&soc_bot0_alert>;
+				cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	soc-bot1-thermal {
+		cooling-maps {
+			map1 {
+				trip = <&soc_bot1_alert>;
+				cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	soc-top0-thermal {
+		cooling-maps {
+			map1 {
+				trip = <&soc_top0_alert>;
+				cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	soc-top1-thermal {
+		cooling-maps {
+			map1 {
+				trip = <&soc_top1_alert>;
+				cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+};
