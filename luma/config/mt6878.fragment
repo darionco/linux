@@ -63,6 +63,14 @@ CONFIG_VIDEO_IMX766=m
 CONFIG_VIDEO_OV32B40=m
 CONFIG_VIDEO_OV50D40=m
 
+# Display: mediatek-drm on the Titan 2 Elite main panel. The mmsys
+# clock driver is built in because mtk-mmsys spawns it as a virtual
+# platform device; the DRM/PHY/panel modules load from the initrd.
+CONFIG_COMMON_CLK_MT6878_MMSYS=y
+CONFIG_DRM_MEDIATEK=m
+CONFIG_PHY_MTK_MIPI_DSI=m
+CONFIG_DRM_PANEL_UNIHERTZ_TITAN2E_MAIN=m
+
 # Mobile scheduling and crash retention.
 CONFIG_UCLAMP_TASK=y
 CONFIG_UCLAMP_TASK_GROUP=y
