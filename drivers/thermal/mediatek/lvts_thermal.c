@@ -68,6 +68,8 @@
 #define LVTS_FILTER_INTERVAL		0
 #define LVTS_SENSOR_INTERVAL		0
 #define LVTS_HW_FILTER				0x0
+#define LVTS_PROTCTL_OFFSET			GENMASK(15, 0)
+#define LVTS_PROTTC_RAW				GENMASK(14, 0)
 #define LVTS_TSSEL_CONF				0x13121110
 #define LVTS_CALSCALE_CONF			0x300
 
@@ -1567,19 +1569,51 @@ static void lvts_ctrl_fw_init(struct device *dev, struct lvts_ctrl *lvts_ctrl,
 	}
 }
 
+/*
+ * The lowest temperature at which a controller resets the SoC, INT_MAX if
+ * that is not armed. The controller compares the raw readings of all its
+ * sensors with one threshold (LVTS_PROTTC), so it is a slightly different
+ * temperature for each of them. An offset in LVTS_PROTCTL, added to the
+ * readings, means that the reset was disarmed.
+ */
+static int lvts_ctrl_fw_reset_temp(struct lvts_ctrl *lvts_ctrl)
+{
+	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
+	u32 raw = readl(LVTS_PROTTC(lvts_ctrl->base)) & LVTS_PROTTC_RAW;
+	int i, sensor_temp, temp = INT_MAX;
+
+	if (!raw || (readl(LVTS_PROTCTL(lvts_ctrl->base)) & LVTS_PROTCTL_OFFSET))
+		return INT_MAX;
+
+	lvts_for_each_valid_sensor(i, lvts_ctrl) {
+		sensor_temp = lvts_data->ops->lvts_sensor_raw_to_temp(raw, &lvts_ctrl->sensors[i]);
+		temp = min(temp, sensor_temp);
+	}
+
+	return temp;
+}
+
 static int lvts_domain_init_fw(struct device *dev, struct lvts_domain *lvts_td)
 {
-	int i, ret;
+	int i, ret, temp, reset_temp = INT_MAX;
 
 	for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
 		struct lvts_ctrl *lvts_ctrl = &lvts_td->lvts_ctrl[i];
 
 		lvts_ctrl_fw_init(dev, lvts_ctrl, i);
 
+		temp = lvts_ctrl_fw_reset_temp(lvts_ctrl);
+		if (temp == INT_MAX && lvts_ctrl->valid_sensor_mask)
+			dev_warn(dev, "controller %d: hardware thermal reset not armed\n", i);
+		reset_temp = min(reset_temp, temp);
+
 		ret = lvts_ctrl_start(dev, lvts_ctrl);
 		if (ret)
 			return ret;
 	}
+
+	if (reset_temp != INT_MAX)
+		dev_info(dev, "hardware thermal reset at %d C\n", reset_temp / 1000);
 
 	return lvts_debugfs_init(dev, lvts_td);
 }
