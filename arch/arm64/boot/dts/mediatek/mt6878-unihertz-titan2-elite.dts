@@ -897,3 +897,27 @@
 	mediatek,ufs-rtff-mtcmos;
 };
 
+
+/*
+ * Thermal: the LVTS AP and MCU controllers are started and calibrated by
+ * the boot firmware, which also arms their hardware thermal reset at
+ * 119 C; the kernel only reads the sensors and throttles through the
+ * CPU DVFS engine already driving cpufreq on this board.  Checked sensor
+ * by sensor against the stock device tree: of its 25 zones, 14 map to
+ * the MCU cells 0..13 (per-core pairs, DSU) and 9 to the AP cells
+ * 0..8 (top, APU, bottom, modem); soc_max is the MCU maximum, not a
+ * sensor point.  The stock calibration cells data1@1ac and data2@140
+ * are the ones the devinfo copy carries.  The stock critical
+ * trip is the reset itself at 119 C with no kernel cooling; here the
+ * passive 85 C trips cool each cluster first and the critical 110 C
+ * trips, 9 C below the hardware reset, order an OS shutdown so the
+ * filesystem is synced before the power cut.  The GPU domain (0x13ff0000)
+ * is left to the firmware; it does not start it in Linux use.
+ */
+&lvts_ap {
+	status = "okay";
+};
+
+&lvts_mcu {
+	status = "okay";
+};
