@@ -267,8 +267,6 @@ struct tee *tee_core_alloc(struct device *dev, char *name, int id,
 			const struct tee_ops *ops, size_t len);
 int tee_core_free(struct tee *tee);
 
-#include <linux/tee_kernel_lowlevel_api.h>
-
 struct tee_ops {
 	struct module *owner;
 	const char *type;
