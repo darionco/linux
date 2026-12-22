@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/focaltech,focaltech_fp.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: FocalTech fingerprint reader behind a trusted execution environment
+
+maintainers:
+  - Dario Segura <darionco.dev@gmail.com>
+
+description:
+  A fingerprint reader whose SPI bus belongs to the trusted execution
+  environment (TEE). The operating system never talks to the sensor. It only
+  controls its supply and reset line and receives its interrupt, so the node is
+  not a child of the SPI controller.
+
+properties:
+  compatible:
+    const: focaltech,focaltech_fp
+
+  interrupts:
+    maxItems: 1
+
+  vdd-supply:
+    description: Supply of the sensor, 3.0 V.
+
+  pinctrl-names:
+    items:
+      - const: ff_pins_reset_high
+      - const: ff_pins_reset_low
+      - const: ff_pins_irq_as_int
+
+  pinctrl-0:
+    description: Drives the reset line high, which releases the sensor.
+
+  pinctrl-1:
+    description: Drives the reset line low.
+
+  pinctrl-2:
+    description: Makes the interrupt line an input.
+
+required:
+  - compatible
+  - interrupts
+  - vdd-supply
+  - pinctrl-names
+  - pinctrl-0
+  - pinctrl-1
+  - pinctrl-2
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    focaltech_fp {
+        compatible = "focaltech,focaltech_fp";
+        interrupts-extended = <&pio 18 IRQ_TYPE_EDGE_FALLING>;
+        pinctrl-0 = <&ff_reset_high>;
+        pinctrl-1 = <&ff_reset_low>;
+        pinctrl-2 = <&ff_irq>;
+        pinctrl-names = "ff_pins_reset_high", "ff_pins_reset_low",
+                        "ff_pins_irq_as_int";
+        vdd-supply = <&mt6369_vfp>;
+    };
