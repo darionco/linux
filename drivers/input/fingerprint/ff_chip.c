@@ -25,15 +25,6 @@
 #undef LOG_TAG
 #define LOG_TAG "focaltech_chip"
 
-#if IS_ENABLED(CONFIG_PRIZE_HARDWARE_INFO)
-#include "../../../../misc/mediatek/hardware_info/hardware_info.h"
-extern struct hardware_info current_fingerprint_info;
-#endif
-
-/*prize added by durunshen,ATA test,start*/
-static struct kobject *focaltech_kobj = NULL;
-/*prize added by durunshen,ATA tesh,end*/
-
 #define FF_CMD_SFR_WRITE                        (0x09)
 #define FF_CMD_SFR_READ                         (0x08)
 #define FF_CMD_SRAM_WRITE                       (0x05)
@@ -91,31 +82,6 @@ static int ff_spi_transfer(uint8_t *tx_buf, uint8_t *rx_buf, uint32_t len)
     FF_LOGV("'%s' leave.", __func__);
     return ret;
 }
-/*prize added by durunshen,ATA test,start*/
-static ssize_t chip_status_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
-{
-	int result = 0;
-    FF_LOGE("g_ff_ctx->chip_id=0x%x\n", g_ff_ctx->chip_id);
-	if (g_ff_ctx->chip_id && g_ff_ctx->chip_id != 0xffff){
-		result = 1;
-	}else{
-		result = 0;
-	}
-    return sprintf(buf, "%d\n", result);
-}
-
-static struct kobj_attribute chipid_attr = __ATTR_RO(chip_status);
-
-static struct attribute *chip_status_attrs[] = {
-	&chipid_attr.attr,
-	NULL
-};
-
-static struct attribute_group chip_status_attr_group = {
-	.attrs = chip_status_attrs,
-};
-/*prize added by durunshen,ATA test,end*/
-
 static uint16_t ff_crc_calc(uint8_t *buf, uint32_t len)
 {
     uint16_t data = 0;
@@ -323,22 +289,7 @@ static int ff_chip_probe_id(void)
         FF_LOGD("read chip id:0x%x", chip_id);
         if ((chip_id & 0xFF00) == 0x9300) {
             FF_LOGD("probe id(0x%x) pass", chip_id);
-#if IS_ENABLED(CONFIG_PRIZE_HARDWARE_INFO)
-            sprintf(current_fingerprint_info.chip, "FT9399SC");
-            sprintf(current_fingerprint_info.id,"0x%x", chip_id);
-            strcpy(current_fingerprint_info.vendor, "FocalTech");
-            strcpy(current_fingerprint_info.more, "Fingerprint");
-#endif
             if (g_ff_ctx) g_ff_ctx->chip_id = chip_id;
-/*prize added by durunshen,ATA test,start*/
-            focaltech_kobj = kobject_create_and_add("focaltech_finger", NULL);
-            if(focaltech_kobj == NULL) {
-                FF_LOGD("focaltech_kobj create_and_add failed\n");
-                ret = -ENOMEM;
-                return ret;
-            }
-            ret = sysfs_create_group(focaltech_kobj, &chip_status_attr_group);
-/*prize added by durunshen,ATA test,start*/
             ret = 0;
             break;
         } else {
