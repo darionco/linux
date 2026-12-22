@@ -110,6 +110,8 @@
 /* Plausible range of a firmware configured controller reading */
 #define LVTS_FW_TEMP_MIN		(-40000)
 #define LVTS_FW_TEMP_MAX		150000
+/* Warn when such a controller gives no plausible reading for this long */
+#define LVTS_FW_NO_READING_SECS		5
 
 #define LVTS_MSR_READ_TIMEOUT_US	400
 #define LVTS_MSR_READ_WAIT_US		(LVTS_MSR_READ_TIMEOUT_US / 2)
@@ -200,6 +202,10 @@ struct lvts_sensor {
 	int high_thresh;
 	int coeff;
 	int temp_offset;
+	/* Firmware configured controllers, protected by the zone lock */
+	unsigned long no_reading_since;
+	bool no_reading;
+	bool no_reading_warned;
 };
 
 struct lvts_ctrl {
@@ -383,6 +389,29 @@ static int lvts_sensor_raw_to_temp_mt6878(u32 raw_temp,
 		lvts_sensor->temp_offset;
 }
 
+/*
+ * The thermal core retries for good on -EAGAIN and does not log it, so a
+ * sensor that never works would leave its zone without protection unnoticed.
+ */
+static int lvts_fw_no_reading(struct thermal_zone_device *tz,
+			      struct lvts_sensor *lvts_sensor, u32 raw_temp)
+{
+	if (!lvts_sensor->no_reading) {
+		lvts_sensor->no_reading = true;
+		lvts_sensor->no_reading_since = jiffies;
+	} else if (!lvts_sensor->no_reading_warned &&
+		   time_after(jiffies, lvts_sensor->no_reading_since +
+			      LVTS_FW_NO_READING_SECS * HZ)) {
+		lvts_sensor->no_reading_warned = true;
+		dev_warn(thermal_zone_device(tz),
+			 "%s: no valid reading for %d s (raw %u), zone not protected\n",
+			 thermal_zone_device_type(tz), LVTS_FW_NO_READING_SECS,
+			 raw_temp);
+	}
+
+	return -EAGAIN;
+}
+
 static int lvts_get_temp(struct thermal_zone_device *tz, int *temp)
 {
 	struct lvts_sensor *lvts_sensor = thermal_zone_device_priv(tz);
@@ -404,12 +433,13 @@ static int lvts_get_temp(struct thermal_zone_device *tz, int *temp)
 	if (lvts_data->fw_configured) {
 		value = readl(msr) & 0xFFFF;
 		if (!value)
-			return -EAGAIN;
+			return lvts_fw_no_reading(tz, lvts_sensor, value);
 
 		rc = lvts_data->ops->lvts_sensor_raw_to_temp(value, lvts_sensor);
 		if (rc < LVTS_FW_TEMP_MIN || rc > LVTS_FW_TEMP_MAX)
-			return -EAGAIN;
+			return lvts_fw_no_reading(tz, lvts_sensor, value);
 
+		lvts_sensor->no_reading = false;
 		*temp = rc;
 		return 0;
 	}
