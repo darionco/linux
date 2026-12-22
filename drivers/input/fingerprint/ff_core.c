@@ -45,8 +45,9 @@ struct ff_context {
 	struct class *class;
 	struct device *fp_dev;
 
-	/* serializes the ioctls */
+	/* serializes opening, closing and the ioctls */
 	struct mutex lock;
+	unsigned int users;
 
 	struct regulator *vdd;
 	struct pinctrl *pinctrl;
@@ -312,8 +313,32 @@ static __poll_t ff_poll(struct file *filp, struct poll_table_struct *wait)
 
 static int ff_open(struct inode *inode, struct file *filp)
 {
-	filp->private_data =
+	struct ff_context *ctx =
 		container_of(inode->i_cdev, struct ff_context, cdev);
+
+	guard(mutex)(&ctx->lock);
+
+	ctx->users++;
+	filp->private_data = ctx;
+
+	return 0;
+}
+
+/* Leave nothing running when the last user is gone, however it ended */
+static int ff_close(struct inode *inode, struct file *filp)
+{
+	struct ff_context *ctx = filp->private_data;
+
+	guard(mutex)(&ctx->lock);
+
+	if (--ctx->users)
+		return 0;
+
+	ff_release(ctx);
+	cancel_work_sync(&ctx->event_work);
+	WRITE_ONCE(ctx->poll_event, FF_POLLEVT_NONE);
+	WRITE_ONCE(ctx->event_type, FF_EVENT_NETLINK);
+	__pm_relax(ctx->ws_ctl);
 
 	return 0;
 }
@@ -324,6 +349,7 @@ static const struct file_operations ff_fops = {
 	.compat_ioctl = compat_ptr_ioctl,
 	.poll = ff_poll,
 	.open = ff_open,
+	.release = ff_close,
 };
 
 /* The vendor's format, including what is fixed here; user space parses it */
