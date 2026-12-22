@@ -65,20 +65,4 @@ int convert_compat_tee_spta_inst(struct tee_spta_inst_desc __user *spta);
 
 #endif
 
-#if IS_ENABLED(CONFIG_TRUSTKERNEL_TEE_FP_SUPPORT)
-
-int tee_peridev_init(void);
-
-void tee_peridev_exit(void);
-
-#else
-
-static int __attribute__((unused)) tee_peridev_init(void) { return 0; }
-
-static void __attribute__((unused)) tee_peridev_exit(void) { }
-
-#endif
-
-int plat_register_spi_clk(void);
-
 #endif

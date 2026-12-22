@@ -262,6 +262,8 @@ int __tee_get(struct tee *tee);
 
 int tee_online_big_cpu(void);
 
+int tee_peridev_init(struct device *dev, struct device_node *np);
+
 struct tee *tee_core_alloc(struct device *dev, char *name, int id,
 			const struct tee_ops *ops, size_t len);
 int tee_core_free(struct tee *tee);
