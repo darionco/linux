@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/touchscreen/hynitron,cst76xx.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Hynitron CST76xx capacitive trackpad
+
+maintainers:
+  - Dario Segura <darionco.dev@gmail.com>
+
+description: |
+  Bindings for the Hynitron CST76xx series capacitive trackpads, used as
+  the keyboard trackpad of the Unihertz Titan 2 Elite. The controller is
+  polled per edge interrupt and reports up to two points plus buttons.
+
+properties:
+  compatible:
+    const: hynitron,cst76xx
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  power-gpios:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        trackpad@5b {
+            compatible = "hynitron,cst76xx";
+            reg = <0x5b>;
+            interrupts-extended = <&gpio0 75 IRQ_TYPE_EDGE_FALLING>;
+            power-gpios = <&gpio0 59 GPIO_ACTIVE_HIGH>;
+            reset-gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
+        };
+    };
