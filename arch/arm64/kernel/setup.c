@@ -170,10 +170,17 @@ static void __init smp_build_mpidr_hash(void)
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
-	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
+	void *dt_virt = titan2e_builtin_fdt(dt_phys);
+	bool builtin = dt_virt;
 	const char *name;
 
-	if (dt_virt)
+	if (builtin)
+		dt_phys = __pa_symbol(dt_virt);
+	else
+		dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
+
+	/* A built-in tree is reserved together with the kernel image */
+	if (dt_virt && !builtin)
 		memblock_reserve(dt_phys, size);
 
 	/*
@@ -197,7 +204,8 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	}
 
 	/* Early fixups are done, map the FDT as read-only now */
-	fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
+	if (!builtin)
+		fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
 
 	name = of_flat_dt_get_machine_name();
 	if (!name)
@@ -289,13 +297,6 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	early_fixmap_init();
 	early_ioremap_init();
 
-#ifdef CONFIG_TITAN2E_BUILTIN_DTB
-	{
-		extern const char titan2e_dtb[];
-
-		__fdt_pointer = __pa_symbol(titan2e_dtb);
-	}
-#endif
 	setup_machine_fdt(__fdt_pointer);
 
 	/*

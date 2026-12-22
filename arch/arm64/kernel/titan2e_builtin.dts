@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/* The board device tree, compiled a second time to be linked into the kernel. */
+#include "../boot/dts/mediatek/mt6878-unihertz-titan2-elite.dts"

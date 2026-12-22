@@ -91,4 +91,15 @@ endif
 # for cleaning
 subdir- += vdso vdso32
 
-obj-$(CONFIG_TITAN2E_BUILTIN_DTB)	+= titan2e_dtb.o
+obj-$(CONFIG_TITAN2E_BUILTIN_DTB)	+= titan2e_fdt.o titan2e_dtb.o
+
+# The board device tree of this source tree, unless a path is configured
+titan2e-dtb := $(patsubst "%",%,$(CONFIG_TITAN2E_BUILTIN_DTB_PATH))
+ifeq ($(titan2e-dtb),)
+titan2e-dtb := $(obj)/titan2e_builtin.dtb
+targets += titan2e_builtin.dtb
+$(obj)/titan2e_dtb.o: $(titan2e-dtb)
+else
+$(obj)/titan2e_dtb.o: $(wildcard $(titan2e-dtb))
+endif
+AFLAGS_titan2e_dtb.o += -DTITAN2E_DTB_FILE="\"$(titan2e-dtb)\""
