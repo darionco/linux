@@ -128,12 +128,8 @@ static const struct dma_buf_ops tee_static_shm_dma_buf_ops = {
 	.mmap = __tee_shm_dma_buf_mmap,
 };
 
-static int tee_static_shm_export(struct tee *tee, struct tee_shm *shm,
-				 int *export)
+static struct dma_buf *tee_static_shm_export(struct tee_shm *shm)
 {
-	struct dma_buf *dmabuf;
-	int ret = 0;
-
 	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
 
 	exp_info.priv = shm;
@@ -141,22 +137,26 @@ static int tee_static_shm_export(struct tee *tee, struct tee_shm *shm,
 	exp_info.size = shm->size_alloc;
 	exp_info.flags = O_RDWR;
 
-	dmabuf = dma_buf_export(&exp_info);
-	if (IS_ERR_OR_NULL(dmabuf)) {
-		pr_err("dmabuf: couldn't export buffer (%ld)\n",
-			PTR_ERR(dmabuf));
-		ret = -EINVAL;
-		goto out;
+	return dma_buf_export(&exp_info);
+}
+
+/*
+ * Make a descriptor for a dma-buf that already owns its references. When that
+ * fails, the release of the dma-buf drops them.
+ */
+static int tee_static_shm_install_fd(struct dma_buf *dmabuf, int *ptr_fd)
+{
+	int fd;
+
+	fd = dma_buf_fd(dmabuf, O_CLOEXEC);
+	if (fd < 0) {
+		dma_buf_put(dmabuf);
+		return fd;
 	}
 
-	ret = dma_buf_fd(dmabuf, O_CLOEXEC);
-	if (ret < 0)
-		goto out;
+	*ptr_fd = fd;
 
-	*export = ret;
-	ret = 0;
-out:
-	return ret;
+	return 0;
 }
 
 struct tee_shm *tee_shm_alloc_from_rpc(struct tee *tee, size_t size,
@@ -265,6 +265,7 @@ static struct tee_shm *shm_from_name(struct tee *tee, unsigned long shm_name)
 static int shm_get_fd(struct tee *tee, struct tee_context *ctx,
 				struct tee_shm *shm, int *ptr_fd)
 {
+	struct dma_buf *dmabuf;
 	int ret;
 
 	shm->dev = get_device(_DEV(tee));
@@ -290,8 +291,8 @@ static int shm_get_fd(struct tee *tee, struct tee_context *ctx,
 		return -EINVAL;
 	}
 
-	ret = tee_static_shm_export(tee, shm, ptr_fd);
-	if (ret) {
+	dmabuf = tee_static_shm_export(shm);
+	if (IS_ERR(dmabuf)) {
 		// decrease reference counter of shm
 		tee->ops->free(shm);
 		if (ctx)
@@ -303,7 +304,13 @@ static int shm_get_fd(struct tee *tee, struct tee_context *ctx,
 		return -ENOMEM;
 	}
 
-	return 0;
+	// a named shm is never moved to ctx
+	if (ctx) {
+		list_move(&shm->entry, &ctx->list_shm);
+		shm->ctx = ctx;
+	}
+
+	return tee_static_shm_install_fd(dmabuf, ptr_fd);
 }
 
 /* Buffer allocated by rpc from fw and to be accessed by the user
@@ -344,14 +351,6 @@ int tee_shm_fd_for_rpc(struct tee_context *ctx, struct tee_shm_io *shm_io)
 	 */
 	ret = shm_get_fd(tee, is_named_shm ? NULL: ctx,
 			shm, &shm_io->fd_shm);
-	if (ret != 0)
-		goto out;
-
-	// for a named shm, the shm is never moved to ctx
-	if (!is_named_shm) {
-		list_move(&shm->entry, &ctx->list_shm);
-		shm->ctx = ctx;
-	}
 
 out:
 	mutex_unlock(&tee->lock);
@@ -360,6 +359,7 @@ out:
 
 int tee_shm_alloc_io(struct tee_context *ctx, struct tee_shm_io *shm_io)
 {
+	struct dma_buf *dmabuf;
 	struct tee_shm *shm;
 	struct tee *tee = ctx->tee;
 	int ret;
@@ -369,16 +369,14 @@ int tee_shm_alloc_io(struct tee_context *ctx, struct tee_shm_io *shm_io)
 	mutex_lock(&tee->lock);
 	shm = tkcore_alloc_shm(tee, shm_io->size, shm_io->flags);
 	if (IS_ERR_OR_NULL(shm)) {
-		pr_err("buffer allocation failed (%ld)\n",
-			PTR_ERR(shm));
-		ret = PTR_ERR(shm);
+		ret = -ENOMEM;
 		goto out;
 	}
 
-	ret = tee_static_shm_export(tee, shm, &shm_io->fd_shm);
-	if (ret) {
+	dmabuf = tee_static_shm_export(shm);
+	if (IS_ERR(dmabuf)) {
 		tkcore_shm_free(shm);
-		ret = -ENOMEM;
+		ret = PTR_ERR(dmabuf);
 		goto out;
 	}
 
@@ -390,6 +388,8 @@ int tee_shm_alloc_io(struct tee_context *ctx, struct tee_shm_io *shm_io)
 
 	tee_inc_stats(&tee->stats[TEE_STATS_SHM_IDX]);
 	list_add_tail(&shm->entry, &ctx->list_shm);
+
+	ret = tee_static_shm_install_fd(dmabuf, &shm_io->fd_shm);
 out:
 	mutex_unlock(&tee->lock);
 	return ret;
