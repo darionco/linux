@@ -46,6 +46,14 @@
 
 #include <tkcore_version.h>
 
+/* The numbers and structure sizes that existing arm64 clients use */
+static_assert(TEE_OPEN_SESSION_IOC == 0xc03074a1);
+static_assert(TEE_INVOKE_COMMAND_IOC == 0xc03074a3);
+static_assert(TEE_REQUEST_CANCELLATION_IOC == 0xc03074a4);
+static_assert(TEE_ALLOC_SHM_IOC == 0xc01874a5);
+static_assert(TEE_GET_FD_FOR_RPC_SHM_IOC == 0xc01874a7);
+static_assert(TEE_QUERY_DRV_FEATURE_IOC == 0x800474b7);
+
 static uint32_t nsdrv_feature_flags;
 
 bool __attribute__((weak)) plat_cpu_is_big(int cpu)
@@ -877,8 +885,7 @@ int tee_core_add(struct tee *tee)
 			continue;
 		}
 
-		// must use kzalloc, or the name of device under /dev would be wrong
-		tee_udev = devm_kzalloc(tee->dev, sizeof(struct tee_user_device), GFP_KERNEL);
+		tee_udev = kzalloc_obj(*tee_udev);
 		if (tee_udev == NULL) {
 			rc = -ENOMEM;
 			goto err_deregister_misc;
@@ -986,11 +993,7 @@ static void __exit tee_core_exit(void)
 {
 }
 
-#ifndef MODULE
-rootfs_initcall(tee_core_init);
-#else
 module_init(tee_core_init);
-#endif
 module_exit(tee_core_exit);
 
 MODULE_AUTHOR("TrustKernel");
