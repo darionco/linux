@@ -176,17 +176,10 @@ struct tee_session {
 	void *priv;
 };
 
-struct tee_shm_dma_buf {
-	struct dma_buf_attachment *attach;
-	struct sg_table *sgt;
-	bool tee_allocated;
-};
-
 struct tee_shm_static {
 	void *kaddr;
 	dma_addr_t paddr;
-	struct sg_table sgt;
-	struct tee_shm_dma_buf *sdb;
+	struct dma_buf *dma_buf;
 };
 
 /**

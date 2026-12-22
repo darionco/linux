@@ -29,12 +29,6 @@
 
 MODULE_IMPORT_NS("DMA_BUF");
 
-struct tee_shm_attach {
-	struct sg_table sgt;
-	enum dma_data_direction dir;
-	bool is_mapped;
-};
-
 static struct tee_shm *tee_shm_alloc_static(struct tee *tee, size_t size,
 		uint32_t flags)
 {
@@ -72,105 +66,26 @@ void tkcore_shm_free(struct tee_shm *shm)
 	shm->tee->ops->free(shm);
 }
 
+/*
+ * The buffers lie in memory that is reserved for the TEE. Processes pass them
+ * around and back to this driver by descriptor; no device uses them.
+ */
 static int __tee_shm_attach_dma_buf(struct dma_buf *dmabuf,
-				struct dma_buf_attachment *attach)
+				    struct dma_buf_attachment *attach)
 {
-	struct tee_shm_attach *tee_shm_attach;
-	struct tee_shm *shm;
-	struct tee *tee;
-
-	shm = dmabuf->priv;
-	tee = shm->tee;
-
-	tee_shm_attach = devm_kzalloc(_DEV(tee),
-				sizeof(*tee_shm_attach), GFP_KERNEL);
-	if (!tee_shm_attach)
-		return -ENOMEM;
-
-	tee_shm_attach->dir = DMA_NONE;
-	attach->priv = tee_shm_attach;
-
-	return 0;
+	return -EOPNOTSUPP;
 }
 
-static void __tee_shm_detach_dma_buf(struct dma_buf *dmabuf,
-				struct dma_buf_attachment *attach)
+static struct sg_table *
+__tee_shm_dma_buf_map_dma_buf(struct dma_buf_attachment *attach,
+			      enum dma_data_direction dir)
 {
-	struct tee_shm_attach *tee_shm_attach = attach->priv;
-	struct sg_table *sgt;
-	struct tee_shm *shm;
-	struct tee *tee;
-
-	shm = dmabuf->priv;
-	tee = shm->tee;
-
-	if (!tee_shm_attach) {
-		pr_err("No shm attached with this dmabuf context");
-		return;
-	}
-
-	sgt = &tee_shm_attach->sgt;
-
-	if (tee_shm_attach->dir != DMA_NONE)
-		dma_unmap_sg(attach->dev, sgt->sgl, sgt->nents,
-			tee_shm_attach->dir);
-
-	sg_free_table(sgt);
-	devm_kfree(_DEV(tee), tee_shm_attach);
-	attach->priv = NULL;
-}
-
-static struct sg_table *__tee_shm_dma_buf_map_dma_buf(
-	struct dma_buf_attachment *attach, enum dma_data_direction dir)
-{
-	struct tee_shm_attach *tee_shm_attach = attach->priv;
-	struct tee_shm *tee_shm = attach->dmabuf->priv;
-	struct sg_table *sgt = NULL;
-	struct scatterlist *rd, *wr;
-	unsigned int i;
-	int nents, ret;
-
-	/* just return current sgt if already requested. */
-	if (tee_shm_attach->dir == dir && tee_shm_attach->is_mapped)
-		return &tee_shm_attach->sgt;
-
-	sgt = &tee_shm_attach->sgt;
-
-	ret = sg_alloc_table(sgt, tee_shm->static_shm.sgt.orig_nents, GFP_KERNEL);
-	if (ret) {
-		pr_err("failed to alloc sgt.\n");
-		return ERR_PTR(-ENOMEM);
-	}
-
-	rd = tee_shm->static_shm.sgt.sgl;
-	wr = sgt->sgl;
-	for (i = 0; i < sgt->orig_nents; ++i) {
-		sg_set_page(wr, sg_page(rd), rd->length, rd->offset);
-		rd = sg_next(rd);
-		wr = sg_next(wr);
-	}
-
-	if (dir != DMA_NONE) {
-		nents = dma_map_sg(attach->dev, sgt->sgl, sgt->orig_nents, dir);
-		if (!nents) {
-			pr_err("failed to map sgl with iommu.\n");
-			sg_free_table(sgt);
-			sgt = ERR_PTR(-EIO);
-			goto err_unlock;
-		}
-	}
-
-	tee_shm_attach->is_mapped = true;
-	tee_shm_attach->dir = dir;
-	attach->priv = tee_shm_attach;
-
-err_unlock:
-	return sgt;
+	return ERR_PTR(-EOPNOTSUPP);
 }
 
 static void __tee_shm_dma_buf_unmap_dma_buf(struct dma_buf_attachment *attach,
-		struct sg_table *table,
-		enum dma_data_direction dir)
+					    struct sg_table *table,
+					    enum dma_data_direction dir)
 {
 }
 
@@ -207,7 +122,6 @@ static int __tee_shm_dma_buf_mmap(struct dma_buf *dmabuf,
 
 static const struct dma_buf_ops tee_static_shm_dma_buf_ops = {
 	.attach = __tee_shm_attach_dma_buf,
-	.detach = __tee_shm_detach_dma_buf,
 	.map_dma_buf = __tee_shm_dma_buf_map_dma_buf,
 	.unmap_dma_buf = __tee_shm_dma_buf_unmap_dma_buf,
 	.release = __tee_shm_dma_buf_release,
@@ -468,8 +382,6 @@ int tee_shm_alloc_io(struct tee_context *ctx, struct tee_shm_io *shm_io)
 		goto out;
 	}
 
-	shm->flags |= TEEC_MEM_DMABUF;
-
 	shm->ctx = ctx;
 	shm->dev = get_device(_DEV(tee));
 	ret = tee_get(tee);
@@ -512,70 +424,38 @@ void tee_shm_free_io(struct tee_shm *shm)
 }
 
 static int tee_shm_db_get(struct tee *tee, struct tee_shm *shm, int fd,
-			  unsigned int flags, size_t size, int offset)
+			  size_t size, int offset)
 {
-	struct tee_shm_dma_buf *sdb;
 	struct dma_buf *dma_buf;
-	int ret = 0;
+	struct tee_shm *src;
 
 	dma_buf = dma_buf_get(fd);
-	if (IS_ERR(dma_buf)) {
-		ret = PTR_ERR(dma_buf);
-		goto exit;
-	}
+	if (IS_ERR(dma_buf))
+		return PTR_ERR(dma_buf);
 
-	sdb = kzalloc(sizeof(*sdb), GFP_KERNEL);
-	if (IS_ERR_OR_NULL(sdb)) {
-		pr_err("can't alloc tee_shm_dma_buf\n");
-		ret = PTR_ERR(sdb);
-		goto buf_put;
-	}
-	shm->static_shm.sdb = sdb;
+	/* The TEE can only reach the memory that this driver allocates from */
+	if (dma_buf->ops != &tee_static_shm_dma_buf_ops)
+		goto err;
+
+	src = dma_buf->priv;
+	if (src->tee != tee)
+		goto err;
 
 	if (dma_buf->size < size + offset) {
 		pr_err("dma_buf too small %zd < %zd + %d\n",
 			dma_buf->size, size, offset);
-		ret = -EINVAL;
-		goto free_sdb;
+		goto err;
 	}
 
-	sdb->attach = dma_buf_attach(dma_buf, _DEV(tee));
-	if (IS_ERR_OR_NULL(sdb->attach)) {
-		ret = PTR_ERR(sdb->attach);
-		goto free_sdb;
-	}
+	shm->static_shm.paddr = src->static_shm.paddr + offset;
+	/* keeps the memory allocated until tkcore_shm_put() */
+	shm->static_shm.dma_buf = dma_buf;
 
-	sdb->sgt = dma_buf_map_attachment(sdb->attach, DMA_NONE);
-	if (IS_ERR_OR_NULL(sdb->sgt)) {
-		ret = PTR_ERR(sdb->sgt);
-		goto buf_detach;
-	}
+	return 0;
 
-	if (sg_nents(sdb->sgt->sgl) != 1) {
-		ret = -EINVAL;
-		goto buf_unmap;
-	}
-
-	shm->static_shm.paddr = sg_phys(sdb->sgt->sgl) + offset;
-	if (dma_buf->ops->attach == __tee_shm_attach_dma_buf)
-		sdb->tee_allocated = true;
-	else
-		sdb->tee_allocated = false;
-
-	shm->flags |= TEEC_MEM_DMABUF;
-
-	goto exit;
-
-buf_unmap:
-	dma_buf_unmap_attachment(sdb->attach, sdb->sgt, DMA_NONE);
-buf_detach:
-	dma_buf_detach(dma_buf, sdb->attach);
-free_sdb:
-	kfree(sdb);
-buf_put:
+err:
 	dma_buf_put(dma_buf);
-exit:
-	return ret;
+	return -EINVAL;
 }
 
 struct tee_shm *tkcore_shm_get(struct tee_context *ctx,
@@ -602,8 +482,7 @@ struct tee_shm *tkcore_shm_get(struct tee_context *ctx,
 	shm->size_alloc = 0;
 
 	if (c_shm->d.fd) {
-		ret = tee_shm_db_get(tee, shm,
-			c_shm->d.fd, c_shm->flags, size, offset);
+		ret = tee_shm_db_get(tee, shm, c_shm->d.fd, size, offset);
 		if (ret)
 			goto err;
 	} else if (!c_shm->buffer) {
@@ -637,20 +516,8 @@ void tkcore_shm_put(struct tee_context *ctx, struct tee_shm *shm)
 
 	mutex_lock(&ctx->tee->lock);
 
-	if (shm->flags & TEEC_MEM_DMABUF) {
-		struct tee_shm_dma_buf *sdb;
-		struct dma_buf *dma_buf;
-
-		sdb = shm->static_shm.sdb;
-		dma_buf = sdb->attach->dmabuf;
-
-		dma_buf_unmap_attachment(sdb->attach, sdb->sgt, DMA_NONE);
-		dma_buf_detach(dma_buf, sdb->attach);
-		dma_buf_put(dma_buf);
-
-		kfree(sdb);
-		sdb = 0;
-	}
+	if (shm->static_shm.dma_buf)
+		dma_buf_put(shm->static_shm.dma_buf);
 
 	/*
 	 * it's safe we free shm here, because the shm

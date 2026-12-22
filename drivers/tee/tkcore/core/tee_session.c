@@ -580,6 +580,10 @@ static int _init_tee_cmd(struct tee_session *sess, struct tee_cmd_io *cmd_io,
 					&param->c_shm[idx], size, offset);
 
 			if (IS_ERR_OR_NULL(param->params[idx].shm)) {
+				/* copy, if there is something to copy from */
+				if (!param->c_shm[idx].buffer)
+					goto out;
+
 				param->params[idx].shm =
 					tee_context_create_tmpref_buffer(
 							ctx, size,
