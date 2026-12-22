@@ -274,8 +274,6 @@ static void handle_rpc_func_cmd_to_supplicant(struct tee_tz *ptee,
 	}
 }
 
-#if IS_ENABLED(CONFIG_TRUSTKERNEL_TEE_FP_SUPPORT)
-
 static void handle_clkmgr_cmd(struct tee_tz *ptee __always_unused,
 				struct teesmc_arg *arg)
 {
@@ -289,16 +287,6 @@ static void handle_clkmgr_cmd(struct tee_tz *ptee __always_unused,
 
 	arg->ret = tee_clkmgr_handle(params[0].u.value.a, params[0].u.value.b);
 }
-
-#else
-
-static void handle_clkmgr_cmd(struct tee_tz *ptee __always_unused,
-				struct teesmc_arg *arg)
-{
-	arg->ret = TEEC_ERROR_NOT_IMPLEMENTED;
-}
-
-#endif
 
 static void handle_rpc_func_cmd(struct tee_tz *ptee, unsigned long parg)
 {
@@ -1332,6 +1320,10 @@ static int tkcore_ffa_probe(struct ffa_device *ffa_dev)
 	if (rc)
 		return dev_err_probe(&ffa_dev->dev, rc,
 				     "cannot keep the log UART running\n");
+
+	rc = tee_peridev_init(&ffa_dev->dev, np);
+	if (rc)
+		return dev_err_probe(&ffa_dev->dev, rc, "no SPI clock\n");
 
 	rc = tee_tz_new(&ffa_dev->dev, np, ffa_dev->id, &tee);
 	if (rc != 0)

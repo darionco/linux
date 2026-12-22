@@ -19,14 +19,3 @@ config TRUSTKERNEL_TEE_SUPPORT
 	  All Trustkernel related functions will depend on this option.
 	  Say Y if you would like yo enable this feature.
 	  If unsure, say N.
-
-config TRUSTKERNEL_TEE_FP_SUPPORT
-	tristate "TrustKernel Trusted Execution Environment Finger Print Support"
-	depends on TRUSTKERNEL_TEE_SUPPORT
-	default n
-	help
-	  Enable TrustKernel TEE clock management mechanism.
-	  This feature allows TEE OS to manage clock already
-	  used by Linux.
-	  Say Y if you would like yo enable this feature.
-	  If unsure, say Y.
