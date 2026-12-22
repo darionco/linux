@@ -1469,7 +1469,12 @@ static void mtk_mmsys_boot_path_restore(struct device *dev,
 			 res.a0, stuck0);
 	}
 
-	if (stuck0 && READ_ONCE(disp_va)) {
+	/*
+	 * Only with a display IOMMU: the program turns translation on for the
+	 * display larb ports, and an OVL that reads physical addresses would
+	 * then fetch from nowhere.
+	 */
+	if (stuck0 && mmsys->va_iommu_np && READ_ONCE(disp_va)) {
 		mtk_mmsys_disp_va(dev, mmsys, READ_ONCE(gce_init), 0, NULL);
 		stuck0 = mtk_mmsys_boot_path_rewrite0(mmsys);
 		dev_info(dev, "boot path: after the DISP_VA handshake: %u mmsys registers still do not read back\n",
@@ -1990,10 +1995,10 @@ static int mtk_mmsys_suspend(struct device *dev)
 		dev_info(dev, "keeping the display power domain on for the sleep\n");
 		mtk_mmsys_gce_apsrc_off(dev, mmsys);
 		mtk_mmsys_sleep_reqs(dev, mmsys);
-	} else if (mmsys->kept) {
-		dev_info(dev, "display power domain may go off for the sleep, DISP_VA chain %s\n",
-			 mtk_mmsys_va_chain_on(mmsys) ? "armed" :
-			 "not armed: the display will freeze");
+	} else if (mmsys->kept && dev->pm_domain &&
+		   !mtk_mmsys_va_chain_on(mmsys)) {
+		/* without a domain in the DT it stays as the boot loader left it: on */
+		dev_warn(dev, "the display power domain may go off for the sleep without a DISP_VA chain, the display may freeze\n");
 	}
 	return 0;
 }
