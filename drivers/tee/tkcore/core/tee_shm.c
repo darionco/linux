@@ -27,7 +27,7 @@
 #include "tee_core_priv.h"
 #include "tee_shm.h"
 
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");
 
 struct tee_shm_attach {
 	struct sg_table sgt;
