@@ -34,6 +34,7 @@
 
 #include <arm_common/teesmc.h>
 
+#include "tee_procfs.h"
 #include "tee_tz_priv.h"
 #include "smc_abi_helper.h"
 
@@ -168,6 +169,9 @@ static void do_smc(struct tee_tz *ptee, struct tee_task_ctl *ctl,
 
 out:
 	mutex_unlock(&ctl->g_lock);
+
+	/* The TEE only runs, and logs, while it handles a call */
+	tkcore_notify_logger(false);
 }
 
 /* callers shall hold cpu->task_lock */
