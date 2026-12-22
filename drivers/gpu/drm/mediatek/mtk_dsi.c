@@ -343,10 +343,6 @@ struct mtk_dsi {
 	bool boot_regs_valid;
 	/* the state of a stuck frame was logged since the last power on */
 	bool stuck_logged;
-	/* frames started since the last power on, for one register check */
-	unsigned int frames_started;
-	/* the TX buffer values were logged since the last power on */
-	bool tx_buf_logged;
 
 	/*
 	 * Users of the link in process context: commands, power and mode
@@ -511,13 +507,13 @@ static void mtk_dsi_tx_buf_setup(struct mtk_dsi *dsi)
 	u32 unit = dsi->driver_data->tx_buf_unit;
 	u32 rate = DIV_ROUND_CLOSEST(dsi->data_rate, HZ_PER_MHZ);
 	u32 con0, con1, rw_times, sodi_high;
-	bool boot_con0, boot_rw, boot_sodi;
+	bool boot_rw, boot_sodi;
 	int bpp;
 
 #define DSI_BUF_TH(us)	((us) * rate * dsi->lanes / 8 / unit)
 
 	con0 = readl(dsi->regs + DSI_BUF_CON0) & ~DSI_BUF_EN;
-	boot_con0 = mtk_dsi_boot_reg(dsi, DSI_BUF_CON0, &con0);
+	mtk_dsi_boot_reg(dsi, DSI_BUF_CON0, &con0);
 	con0 &= ~DSI_BUF_EN;
 	writel(con0, dsi->regs + DSI_BUF_CON0);
 
@@ -551,23 +547,18 @@ static void mtk_dsi_tx_buf_setup(struct mtk_dsi *dsi)
 	/* the buffer on last */
 	writel(con0 | DSI_BUF_EN, dsi->regs + DSI_BUF_CON0);
 
-	if (dsi->tx_buf_logged)
-		return;
-	dsi->tx_buf_logged = true;
-	dev_info(dsi->dev, "TX buffer at %u Mbps x %u lanes: con0 %08x con1 %08x rw_times %08x%s sodi %08x%s/%08x preultra %08x/%08x ultra %08x/%08x urgent %08x/%08x\n",
-		 rate, dsi->lanes, readl(dsi->regs + DSI_BUF_CON0),
-		 readl(dsi->regs + DSI_BUF_CON1), rw_times,
-		 boot_rw ? "" : " (computed)", sodi_high,
-		 boot_sodi ? "" : " (as found)",
-		 readl(dsi->regs + DSI_BUF_SODI_LOW),
-		 readl(dsi->regs + DSI_BUF_PREULTRA_HIGH),
-		 readl(dsi->regs + DSI_BUF_PREULTRA_LOW),
-		 readl(dsi->regs + DSI_BUF_ULTRA_HIGH),
-		 readl(dsi->regs + DSI_BUF_ULTRA_LOW),
-		 readl(dsi->regs + DSI_BUF_URGENT_HIGH),
-		 readl(dsi->regs + DSI_BUF_URGENT_LOW));
-	if (!boot_con0)
-		dev_info(dsi->dev, "TX buffer: no boot copy, BUF_CON0 as found with BUF_EN\n");
+	dev_dbg(dsi->dev, "TX buffer at %u Mbps x %u lanes: con0 %08x con1 %08x rw_times %08x%s sodi %08x%s/%08x preultra %08x/%08x ultra %08x/%08x urgent %08x/%08x\n",
+		rate, dsi->lanes, readl(dsi->regs + DSI_BUF_CON0),
+		readl(dsi->regs + DSI_BUF_CON1), rw_times,
+		boot_rw ? "" : " (computed)", sodi_high,
+		boot_sodi ? "" : " (as found)",
+		readl(dsi->regs + DSI_BUF_SODI_LOW),
+		readl(dsi->regs + DSI_BUF_PREULTRA_HIGH),
+		readl(dsi->regs + DSI_BUF_PREULTRA_LOW),
+		readl(dsi->regs + DSI_BUF_ULTRA_HIGH),
+		readl(dsi->regs + DSI_BUF_ULTRA_LOW),
+		readl(dsi->regs + DSI_BUF_URGENT_HIGH),
+		readl(dsi->regs + DSI_BUF_URGENT_LOW));
 #undef DSI_BUF_TH
 }
 
@@ -1249,8 +1240,8 @@ static int __mtk_dsi_poweron(struct mtk_dsi *dsi)
 	/* the PHY may run at another rate, e.g. as set up by the boot loader */
 	rate = clk_get_rate(dsi->hs_clk);
 	if (rate && rate != dsi->data_rate) {
-		dev_info(dev, "lanes run at %lu bps (%u bps requested)\n",
-			 rate, dsi->data_rate);
+		dev_dbg(dev, "lanes run at %lu bps (%u bps requested)\n",
+			rate, dsi->data_rate);
 		dsi->data_rate = rate;
 	}
 
@@ -1267,7 +1258,6 @@ static int __mtk_dsi_poweron(struct mtk_dsi *dsi)
 	}
 
 	mtk_dsi_release_boot_clks(dsi);
-	dsi->tx_buf_logged = false;
 
 	/*
 	 * Shadow bypass first: after a power down of the domain the shadow
@@ -1281,13 +1271,9 @@ static int __mtk_dsi_poweron(struct mtk_dsi *dsi)
 
 	mtk_dsi_enable(dsi);
 	mtk_dsi_reset_engine(dsi);
-	if (!(readl(dsi->regs + DSI_CON_CTRL) & DSI_EN))
-		dev_warn(dev, "enable does not read back (CON_CTRL %08x)\n",
-			 readl(dsi->regs + DSI_CON_CTRL));
 	mtk_dsi_phy_timconfig(dsi);
 	mtk_dsi_dsc_restore(dsi);
 	dsi->stuck_logged = false;
-	dsi->frames_started = 0;
 
 	if (mtk_dsi_is_cmd_mode(dsi)) {
 		mtk_dsi_config_cmd_mode(dsi);
@@ -1658,24 +1644,6 @@ void mtk_dsi_ddp_trigger(struct device *dev)
 		mtk_dsi_wait_frame_done(dsi);
 		mtk_dsi_wait_for_idle(dsi);
 	}
-
-	/* once per power on, after the first frame: did the setup hold? */
-	if (dsi->frames_started++ == 1 && dsi->driver_data->has_ultra_rst_sel)
-		dev_info(dsi->dev, "after the first frame: intsta %08x con %08x mem_conti %08x reserved %08x debug_sel %08x shadow %08x buf_con0 %08x rw_times %08x\n",
-			 readl(dsi->regs + DSI_INTSTA),
-			 readl(dsi->regs + DSI_CON_CTRL),
-			 dsi->driver_data->has_mem_conti ?
-			 readl(dsi->regs + DSI_MEM_CONTI) : 0,
-			 dsi->driver_data->has_ultra_rst_sel ?
-			 readl(dsi->regs + DSI_RESERVED) : 0,
-			 dsi->driver_data->has_ultra_rst_sel ?
-			 readl(dsi->regs + DSI_DEBUG_SEL) : 0,
-			 dsi->driver_data->has_shadow_ctl ?
-			 readl(dsi->regs + dsi->driver_data->reg_shadow_dbg_off) : 0,
-			 dsi->driver_data->tx_buf_unit ?
-			 readl(dsi->regs + DSI_BUF_CON0) : 0,
-			 dsi->driver_data->tx_buf_unit ?
-			 readl(dsi->regs + DSI_TX_BUF_RW_TIMES) : 0);
 
 	/* commands sent in between have overwritten the queue */
 	writel(FIELD_PREP(CONFIG, HSTX | FRAME_PACKET) |
@@ -2065,8 +2033,6 @@ static void mtk_dsi_read_boot_state(struct mtk_dsi *dsi)
 	for (i = 0; i < ARRAY_SIZE(mtk_dsi_boot_regs); i++)
 		dsi->boot_regs[i] = readl(dsi->regs + mtk_dsi_boot_regs[i]);
 	dsi->boot_regs_valid = true;
-	dev_dbg(dev, "buffer: BUF_CON0 %08x BUF_CON1 %08x\n",
-		dsi->boot_regs[ARRAY_SIZE(mtk_dsi_boot_regs) - 1], dsi->boot_regs[2]);
 	dev_info(dev, "command mode link left on at %lu bps, keeping its D-PHY timings %08x %08x %08x %08x\n",
 		 dsi->boot_rate, dsi->boot_timcon[0], dsi->boot_timcon[1],
 		 dsi->boot_timcon[2], dsi->boot_timcon[3]);
