@@ -711,6 +711,20 @@
 		reg = <0x34>;
 		interrupts-extended = <&pio 15 IRQ_TYPE_LEVEL_LOW>;
 
+		/* 5 V sink only: no PD, no VBUS or VCONN output. */
+		tcpc {
+			compatible = "mediatek,mt6375-tcpc";
+			mediatek,charger = <&mt6375_chg>;
+
+			connector {
+				compatible = "usb-c-connector";
+				power-role = "sink";
+				data-role = "device";
+				pd-disable;
+				typec-power-opmode = "default";
+			};
+		};
+
 		mt6375_chg: charger {
 			compatible = "mediatek,mt6375-charger";
 		};
