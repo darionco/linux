@@ -215,8 +215,6 @@ static int tee_cpu_prepare_down(unsigned int cpu)
 	return cpu_locked(ctl, cpu) ? -1 : 0;
 }
 
-extern void handle_rpc(struct tee_tz *ptee, struct invoke_tee_response *resp);
-
 static void do_run_tee_task(struct work_struct *w)
 {
 	struct tee_task *task = container_of(w, struct tee_task, work);

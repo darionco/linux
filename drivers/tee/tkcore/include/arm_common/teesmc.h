@@ -100,7 +100,7 @@
 #define TEESMC_CMD_CLOSE_SESSION	2
 #define TEESMC_CMD_CANCEL		3
 
-/**
+/*
  * struct teesmc32_param_memref - memory reference
  * @buf_ptr: Address of the buffer
  * @size: Size of the buffer
@@ -117,7 +117,7 @@ struct teesmc32_param_memref {
 	uint32_t size;
 };
 
-/**
+/*
  * struct teesmc32_param_memref - memory reference
  * @buf_ptr: Address of the buffer
  * @size: Size of the buffer
@@ -129,7 +129,7 @@ struct teesmc64_param_memref {
 	uint64_t size;
 };
 
-/**
+/*
  * struct teesmc32_param_value - values
  * @a: first value
  * @b: second value
@@ -139,7 +139,7 @@ struct teesmc32_param_value {
 	uint32_t b;
 };
 
-/**
+/*
  * struct teesmc64_param_value - values
  * @a: first value
  * @b: second value
@@ -149,7 +149,7 @@ struct teesmc64_param_value {
 	uint64_t b;
 };
 
-/**
+/*
  * struct teesmc32_param - parameter
  * @attr: attributes
  * @memref: a memory reference
@@ -168,7 +168,7 @@ struct teesmc32_param {
 	} u;
 };
 
-/**
+/*
  * struct teesmc64_param - parameter
  * @attr: attributes
  * @memref: a memory reference
@@ -184,7 +184,7 @@ struct teesmc64_param {
 	} u;
 };
 
-/**
+/*
  * struct teesmc32_arg - SMC argument for Trusted OS
  * @cmd: Command, one of TEESMC_CMD_*
  * @ta_func: Trusted Application function, specific to the Trusted Application,
@@ -221,7 +221,7 @@ struct teesmc32_arg {
 	/* struct teesmc32_param params[num_params]; */
 };
 
-/**
+/*
  * TEESMC32_GET_PARAMS - return pointer to union teesmc32_param *
  *
  * @x: Pointer to a struct teesmc32_arg
@@ -231,7 +231,7 @@ struct teesmc32_arg {
 #define TEESMC32_GET_PARAMS(x) \
 	(struct teesmc32_param *)(((struct teesmc32_arg *)(x)) + 1)
 
-/**
+/*
  * TEESMC32_GET_ARG_SIZE - return size of struct teesmc32_arg
  *
  * @num_params: Number of parameters embedded in the struct teesmc32_arg
@@ -243,7 +243,7 @@ struct teesmc32_arg {
 	(sizeof(struct teesmc32_arg) + \
 	 sizeof(struct teesmc32_param) * (num_params))
 
-/**
+/*
  * struct teesmc64_arg - SMC argument for Trusted OS
  * @cmd: OS Command, one of TEESMC_CMD_*
  * @ta_func: Trusted Application function, specific to the Trusted Application
@@ -274,7 +274,7 @@ struct teesmc64_arg {
 	/* struct teesmc64_param params[num_params]; */
 };
 
-/**
+/*
  * TEESMC64_GET_PARAMS - return pointer to union teesmc64_param *
  *
  * @x: Pointer to a struct teesmc64_arg
@@ -284,7 +284,7 @@ struct teesmc64_arg {
 #define TEESMC64_GET_PARAMS(x) \
 	(struct teesmc64_param *)(((struct teesmc64_arg *)(x)) + 1)
 
-/**
+/*
  * TEESMC64_GET_ARG_SIZE - return size of struct teesmc64_arg
  *
  * @num_params: Number of parameters embedded in the struct teesmc64_arg
@@ -298,7 +298,7 @@ struct teesmc64_arg {
 
 #define TEESMC_UUID_LEN	16
 
-/**
+/*
  * struct teesmc_meta_open_session - additional parameters for
  *				TEESMC32_CMD_OPEN_SESSION and
  *				TEESMC64_CMD_OPEN_SESSION

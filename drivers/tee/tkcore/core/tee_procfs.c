@@ -290,7 +290,7 @@ static int tee_log_open(struct inode *inode, struct file *file)
 	return 0;
 }
 
-int tee_log_release(struct inode *inode, struct file *file)
+static int tee_log_release(struct inode *inode, struct file *file)
 {
 	kfree(file->private_data);
 	return 0;

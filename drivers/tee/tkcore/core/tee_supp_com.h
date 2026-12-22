@@ -58,7 +58,7 @@
 #include <linux/mutex.h>
 #include <linux/wait.h>
 
-/**
+/*
  * struct tee_rpc_bf - Contains definition of the tee com buffer
  * @state: Buffer state
  * @data: Command data

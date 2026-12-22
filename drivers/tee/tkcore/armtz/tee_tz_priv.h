@@ -61,6 +61,8 @@ void run_tee_task(struct tee_tz *ptee,
 		struct tee_task_cpu_affinity *aff,
 		bool may_give_up);
 
+void handle_rpc(struct tee_tz *ptee, struct invoke_tee_response *resp);
+
 int tee_init_task(void);
 void tee_exit_task(void);
 

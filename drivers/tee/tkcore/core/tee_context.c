@@ -23,7 +23,7 @@
 #include "tee_shm.h"
 #include "tee_core_priv.h"
 
-/**
+/*
  * tee_context_dump -	Dump in a buffer the information (ctx, sess & shm)
  *			associated to a tee.
  */
@@ -112,7 +112,7 @@ out:
 	return pos;
 }
 
-/**
+/*
  * tee_context_create - Allocate and create a new context.
  *			Reference on the back-end is requested.
  */
@@ -150,7 +150,7 @@ struct tee_context *tee_context_create(struct tee *tee)
 	return ctx;
 }
 
-/**
+/*
  * _tee_context_do_release - Final function to release
  *                           and free a context.
  */
@@ -173,7 +173,7 @@ static void _tee_context_do_release(struct kref *kref)
 	tee_put(tee);
 }
 
-/**
+/*
  * tee_context_get - Increase the reference count of
  *                   the context.
  */
@@ -194,7 +194,7 @@ static int is_in_list(struct tee *tee, struct list_head *entry)
 	return present;
 }
 
-/**
+/*
  * tee_context_put - Decreases the reference count of
  *                   the context. If 0, the final
  *                   release function is called.
@@ -210,7 +210,7 @@ void tee_context_put(struct tee_context *ctx)
 	kref_put(&ctx->refcount, _tee_context_do_release);
 }
 
-/**
+/*
  * tee_context_destroy - Request to destroy a context.
  */
 void tee_context_destroy(struct tee_context *ctx)
