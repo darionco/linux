@@ -44,7 +44,6 @@
 #endif
 
 #include "ff_core.h"
-#include "ff_spi.h"
 
 /*****************************************************************************
 * Private constant and macro definitions using #define
