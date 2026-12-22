@@ -17,7 +17,7 @@
 
 #include <linux/tee_kernel_api.h>
 
-/**
+/*
  * struct tee_cmd_io - The command sent to an open tee device.
  * @err: Error code (as in Global Platform TEE Client API spec)
  * @origin: Origin for the error code (also from spec).

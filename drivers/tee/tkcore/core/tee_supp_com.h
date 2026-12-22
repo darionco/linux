@@ -56,7 +56,7 @@
 
 #include <linux/semaphore.h>
 
-/**
+/*
  * struct tee_rpc_bf - Contains definition of the tee com buffer
  * @state: Buffer state
  * @data: Command data

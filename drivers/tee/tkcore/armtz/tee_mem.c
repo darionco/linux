@@ -19,7 +19,7 @@
 #define _KMALLOC(s, f)	devm_kzalloc(dev, s, f)
 #define _KFREE(a)		devm_kfree(dev, a)
 
-/**
+/*
  * \struct mem_chunk
  * \brief Elementary descriptor of an allocated memory block
  *
@@ -38,7 +38,7 @@ struct mem_chunk {
 	unsigned long paddr;
 };
 
-/**
+/*
  * \struct shm_pool
  * \brief Main structure to describe a shared memory pool
  *
@@ -70,7 +70,7 @@ void tee_shm_pool_set_cached(struct shm_pool *pool)
 	pool->cached = true;
 }
 
-/**
+/*
  * \brief Creates and returns a new shared memory pool manager structure
  *
  * \param shm_size      Size of the associated memory chunk
@@ -136,7 +136,7 @@ alloc_failed:
 	return NULL;
 }
 
-/**
+/*
  * Local helper function to check that the physical address is valid
  */
 static inline int is_valid_paddr(struct shm_pool *pool, unsigned long paddr)
@@ -144,7 +144,7 @@ static inline int is_valid_paddr(struct shm_pool *pool, unsigned long paddr)
 	return (paddr >= pool->paddr && paddr < (pool->paddr + pool->size));
 }
 
-/**
+/*
  * Local helper function to check that the virtual address is valid
  */
 static inline int is_valid_vaddr(struct shm_pool *pool, void *vaddr)
@@ -152,7 +152,7 @@ static inline int is_valid_vaddr(struct shm_pool *pool, void *vaddr)
 	return (vaddr >= pool->vaddr && vaddr < (pool->vaddr + pool->size));
 }
 
-/**
+/*
  * \brief Destroy the shared memory pool manager
  *
  * \param pool	Pointer on the pool
@@ -176,7 +176,7 @@ void tee_shm_pool_destroy(struct device *dev, struct shm_pool *pool)
 
 }
 
-/**
+/*
  * \brief Free all reserved chunk if any, and set pool at it initial state
  *
  * \param pool  Pointer on the pool
@@ -210,7 +210,7 @@ void tee_shm_pool_reset(struct device *dev, struct shm_pool *pool)
 	mutex_unlock(&pool->lock);
 }
 
-/**
+/*
  * \brief Return the logical address for a buffer, if it's within
  * range of addresses managed by the shm pool
  *
@@ -251,7 +251,7 @@ void *tee_shm_pool_p2v_range(struct device *dev, struct shm_pool *pool,
 	return p;
 }
 
-/**
+/*
  * \brief Return the logical address
  *
  * \param pool          Pointer on the pool
@@ -269,7 +269,7 @@ void *tee_shm_pool_p2v(struct device *dev, struct shm_pool *pool,
 	return tee_shm_pool_p2v_range(dev, pool, paddr, 1);
 }
 
-/**
+/*
  * \brief Return the physical address
  *
  * \param pool          Pointer on the pool
@@ -304,7 +304,7 @@ unsigned long tee_shm_pool_v2p(struct device *dev, struct shm_pool *pool,
 	return p;
 }
 
-/**
+/*
  * \brief Allocate a new block of memory
  *
  * \param pool          Pointer on the pool
@@ -438,7 +438,7 @@ failed_out:
 	return 0UL;
 }
 
-/**
+/*
  * \brief Release a allocated block of memory
  *
  * \param pool          Pointer on the pool
@@ -519,7 +519,7 @@ out_failed:
 	return -EINVAL;
 }
 
-/**
+/*
  * \brief Increase the reference count of the memory chunk
  *
  * \param pool          Pointer on the pool
