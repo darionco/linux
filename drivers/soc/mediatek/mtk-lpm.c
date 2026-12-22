@@ -90,7 +90,7 @@ MODULE_PARM_DESC(runtime, "Also the settings that change ordinary idle: platform
  * the early resume), and switches them back off afterwards.
  */
 static bool suspend_rc = true;
-module_param(suspend_rc, bool, 0644);
+module_param(suspend_rc, bool, 0444);
 MODULE_PARM_DESC(suspend_rc, "With runtime=0: enable the constraints found off for the time of a suspend (default: yes)");
 
 /*
@@ -101,7 +101,7 @@ MODULE_PARM_DESC(suspend_rc, "With runtime=0: enable the constraints found off f
  * 0 leaves them as the firmware booted, as before.
  */
 static bool res_ctrl = true;
-module_param(res_ctrl, bool, 0644);
+module_param(res_ctrl, bool, 0444);
 MODULE_PARM_DESC(res_ctrl, "Release the eight SPM resources before a suspend, as the factory boot does (default: yes)");
 
 /*
@@ -119,12 +119,12 @@ MODULE_PARM_DESC(res_ctrl, "Release the eight SPM resources before a suspend, as
  * sleep_gate_exclude: name prefixes never touched.
  */
 static char *sleep_gate_unused = "ifrao_dma,ifrao_cq_dma,peraop_";
-module_param(sleep_gate_unused, charp, 0644);
+module_param(sleep_gate_unused, charp, 0444);
 MODULE_PARM_DESC(sleep_gate_unused,
 		 "Clock name prefixes whose unused gates are closed for the sleep (default ifrao_dma,ifrao_cq_dma,peraop_; empty: none)");
 
 static char *sleep_gate_exclude = "";
-module_param(sleep_gate_exclude, charp, 0644);
+module_param(sleep_gate_exclude, charp, 0444);
 MODULE_PARM_DESC(sleep_gate_exclude,
 		 "Clock name prefixes sleep_gate_unused leaves alone (default empty)");
 
@@ -143,7 +143,7 @@ MODULE_PARM_DESC(sleep_gate_exclude,
  * with the PLL defaults below.
  */
 static bool suspend_src_all = true;
-module_param(suspend_src_all, bool, 0644);
+module_param(suspend_src_all, bool, 0444);
 MODULE_PARM_DESC(suspend_src_all,
 		 "Suspend source for all eight CPUs for the time of the sleep, so that TF-A takes its system-suspend program (default: yes)");
 
@@ -158,7 +158,7 @@ MODULE_PARM_DESC(suspend_src_all,
  * Empty: nothing.
  */
 static char *sleep_gate_pll = "msdcpll,ufspll,apll1,apll2";
-module_param(sleep_gate_pll, charp, 0644);
+module_param(sleep_gate_pll, charp, 0444);
 MODULE_PARM_DESC(sleep_gate_pll,
 		 "PLL name prefixes unprepared for the sleep when unused (default msdcpll,ufspll,apll1,apll2; empty: none)");
 
@@ -1078,21 +1078,6 @@ static u32 mtk_lpm_rd(struct mtk_lpm *lpm, u32 reg)
 	return val;
 }
 
-/* ---- parameters --------------------------------------------------------- */
-
-/*
- * A copy of a string parameter, which sysfs may replace at any time, with
- * the blanks around it dropped ("echo a,b > parameter" appends a newline).
- * An empty result means off.
- */
-static char *mtk_lpm_param(char **param, char *buf, size_t len)
-{
-	kernel_param_lock(THIS_MODULE);
-	strscpy(buf, *param ? *param : "", len);
-	kernel_param_unlock(THIS_MODULE);
-	return strim(buf);
-}
-
 /* ---- what TF-A and the SPM program leave behind ------------------------ */
 
 /* the PLL state as the SPM and TF-A see it, and the AP's votes in the voter */
@@ -1690,7 +1675,7 @@ static void mtk_lpm_log_entry(struct mtk_lpm *lpm)
 	mtk_lpm_log_pwr(lpm, "suspend entry");
 	mtk_lpm_log_apmixed(lpm, "suspend entry");
 	dev_info(lpm->dev, "suspend entry: suspend source %s\n",
-		 READ_ONCE(suspend_src_all) ? "for all CPUs (system-suspend program)" :
+		 suspend_src_all ? "for all CPUs (system-suspend program)" :
 		 "from the cpuidle hook only (mtk_lpm.suspend_src_all=0)");
 	/* the last line before the sleep */
 
@@ -1703,36 +1688,30 @@ static void mtk_lpm_log_entry(struct mtk_lpm *lpm)
 /* see sleep_gate_unused */
 static void mtk_lpm_sleep_gate(struct mtk_lpm *lpm)
 {
-	char list[128], excl[128], *prefixes;
 	unsigned int n;
 	char *log;
 
-	prefixes = mtk_lpm_param(&sleep_gate_unused, list, sizeof(list));
-	if (!*prefixes)
+	if (!*sleep_gate_unused)
 		return;
 	log = kmalloc(1024, GFP_KERNEL);
-	n = clk_sleep_gate_unused(prefixes,
-				  mtk_lpm_param(&sleep_gate_exclude, excl,
-						sizeof(excl)),
+	n = clk_sleep_gate_unused(sleep_gate_unused, sleep_gate_exclude,
 				  log, log ? 1024 : 0);
 	dev_info(lpm->dev, "suspend entry: %u unused clocks gated for the sleep (%s): %s\n",
-		 n, prefixes, log && n ? log : "-");
+		 n, sleep_gate_unused, log && n ? log : "-");
 	kfree(log);
 }
 
 /* see sleep_gate_pll */
 static void mtk_lpm_sleep_gate_pll(struct mtk_lpm *lpm)
 {
-	char list[128], *prefixes;
 	char log[256];
 	unsigned int n;
 
-	prefixes = mtk_lpm_param(&sleep_gate_pll, list, sizeof(list));
-	if (!*prefixes)
+	if (!*sleep_gate_pll)
 		return;
-	n = clk_sleep_unprepare_unused(prefixes, log, sizeof(log));
+	n = clk_sleep_unprepare_unused(sleep_gate_pll, log, sizeof(log));
 	dev_info(lpm->dev, "suspend entry: %u unused PLLs off for the sleep (%s): %s\n",
-		 n, prefixes, n ? log : "-");
+		 n, sleep_gate_pll, n ? log : "-");
 }
 
 /*
@@ -1846,7 +1825,7 @@ static int mtk_lpm_s2idle_prepare_late(void)
 		return ret;
 	}
 	mtk_lpm_log_entry(lpm);
-	if (READ_ONCE(suspend_src_all))
+	if (suspend_src_all)
 		mtk_lpm_suspend_src(true);
 	return 0;
 }
