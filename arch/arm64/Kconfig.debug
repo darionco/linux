@@ -17,14 +17,21 @@ config DEBUG_EFI
 	  UEFI firmware
 
 config TITAN2E_BUILTIN_DTB
-	bool "Unihertz Titan 2 Elite: boot with a built-in device tree"
+	bool "Unihertz Titan 2 Elite: built-in device tree"
 	help
-	  Ignore the device tree passed by the vendor bootloader and use the
-	  mainline Titan 2 Elite tree linked into the kernel. Bring-up only.
+	  The boot loader of the Unihertz Titan 2 Elite always passes the
+	  stock Android device tree. Link the mainline one into the kernel
+	  and use it when the boot loader passed that stock tree, or no valid
+	  tree. The trees of all other devices are used as they are, so this
+	  is safe in a kernel for several devices.
 
 config TITAN2E_BUILTIN_DTB_PATH
 	string "Path to the built-in device tree blob"
 	depends on TITAN2E_BUILTIN_DTB
+	default ""
+	help
+	  A device tree blob to link in, for test builds. Leave it empty to
+	  build and use the one of this source tree.
 
 config TITAN2E_BRINGUP_LED
 	bool "Unihertz Titan 2 Elite bring-up checkpoints on the keypad backlight"

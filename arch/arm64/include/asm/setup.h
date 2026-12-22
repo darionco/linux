@@ -13,6 +13,15 @@
 extern phys_addr_t __fdt_pointer __initdata;
 extern u64 __cacheline_aligned boot_args[4];
 
+#ifdef CONFIG_TITAN2E_BUILTIN_DTB
+void *titan2e_builtin_fdt(phys_addr_t dt_phys);
+#else
+static inline void *titan2e_builtin_fdt(phys_addr_t dt_phys)
+{
+	return NULL;
+}
+#endif
+
 static inline bool arch_parse_debug_rodata(char *arg)
 {
 	extern bool rodata_enabled;
