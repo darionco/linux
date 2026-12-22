@@ -271,21 +271,6 @@
 		interrupts = <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH 0>;
 	};
 
-	/* efuse copy that LK passes in /chosen "atag,devinfo" */
-	efuse: efuse {
-		compatible = "mediatek,mt6878-devinfo";
-		#address-cells = <1>;
-		#size-cells = <1>;
-
-		lvts_efuse_data1: lvts-data1@1ac {
-			reg = <0x1ac 0x30>;
-		};
-
-		lvts_efuse_data2: lvts-data2@140 {
-			reg = <0x140 0x14>;
-		};
-	};
-
 	psci {
 		compatible = "arm,psci-1.0";
 		method = "smc";
@@ -396,6 +381,8 @@
 		/*
 		 * LVTS: set up by the boot firmware (calibration, sensing
 		 * points, hardware thermal reset at 119 C), only read here.
+		 * The driver takes the calibration from the controllers, so
+		 * there are no efuse cells.
 		 * The interrupts (GIC_SPI 218/219) are not used, the zones
 		 * are polled; the GPU domain (0x13ff0000) is not started by
 		 * the firmware and is not described.
@@ -403,8 +390,6 @@
 		lvts_ap: thermal-sensor@10315000 {
 			compatible = "mediatek,mt6878-lvts-ap";
 			reg = <0x10315000 0x1000>;
-			nvmem-cells = <&lvts_efuse_data1>, <&lvts_efuse_data2>;
-			nvmem-cell-names = "lvts-calib-data-1", "lvts-calib-data-2";
 			#thermal-sensor-cells = <1>;
 			status = "disabled";
 		};
@@ -412,11 +397,10 @@
 		lvts_mcu: thermal-sensor@10316000 {
 			compatible = "mediatek,mt6878-lvts-mcu";
 			reg = <0x10316000 0x1000>;
-			nvmem-cells = <&lvts_efuse_data1>, <&lvts_efuse_data2>;
-			nvmem-cell-names = "lvts-calib-data-1", "lvts-calib-data-2";
 			#thermal-sensor-cells = <1>;
 			status = "disabled";
 		};
+
 		hwv: syscon@10320000 {
 			compatible = "mediatek,mt6878-hwv", "syscon";
 			reg = <0x10320000 0x2000>;
