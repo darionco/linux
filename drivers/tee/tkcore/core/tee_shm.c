@@ -27,7 +27,7 @@
 #include "tee_core_priv.h"
 #include "tee_shm.h"
 
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");
 
 struct tee_shm_attach {
 	struct sg_table sgt;
@@ -545,7 +545,7 @@ static int tee_shm_db_get(struct tee *tee, struct tee_shm *shm, int fd,
 		goto free_sdb;
 	}
 
-	sdb->sgt = dma_buf_map_attachment(sdb->attach, DMA_NONE);
+	sdb->sgt = dma_buf_map_attachment_unlocked(sdb->attach, DMA_NONE);
 	if (IS_ERR_OR_NULL(sdb->sgt)) {
 		ret = PTR_ERR(sdb->sgt);
 		goto buf_detach;
@@ -567,7 +567,7 @@ static int tee_shm_db_get(struct tee *tee, struct tee_shm *shm, int fd,
 	goto exit;
 
 buf_unmap:
-	dma_buf_unmap_attachment(sdb->attach, sdb->sgt, DMA_NONE);
+	dma_buf_unmap_attachment_unlocked(sdb->attach, sdb->sgt, DMA_NONE);
 buf_detach:
 	dma_buf_detach(dma_buf, sdb->attach);
 free_sdb:
@@ -644,7 +644,7 @@ void tkcore_shm_put(struct tee_context *ctx, struct tee_shm *shm)
 		sdb = shm->static_shm.sdb;
 		dma_buf = sdb->attach->dmabuf;
 
-		dma_buf_unmap_attachment(sdb->attach, sdb->sgt, DMA_NONE);
+		dma_buf_unmap_attachment_unlocked(sdb->attach, sdb->sgt, DMA_NONE);
 		dma_buf_detach(dma_buf, sdb->attach);
 		dma_buf_put(dma_buf);
 

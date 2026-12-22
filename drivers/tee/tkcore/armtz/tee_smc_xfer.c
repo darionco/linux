@@ -252,7 +252,7 @@ static void init_tee_task(struct tee_task *task,
 	task->param = param;
 	task->last_param = last_param;
 
-	INIT_WORK(&task->work, do_run_tee_task);
+	INIT_WORK_ONSTACK(&task->work, do_run_tee_task);
 }
 
 static int post_tee_task(struct tee_tz *ptee,
@@ -305,8 +305,10 @@ static int post_tee_task(struct tee_tz *ptee,
 		}
 	}
 
-	if (picked_cpu < 0)
+	if (picked_cpu < 0) {
+		destroy_work_on_stack(&task.work);
 		return -1;
+	}
 
 	flush_work(&task.work);
 
@@ -314,6 +316,7 @@ out:
 	spin_lock(&ctl->task_lock);
 	unlock_cpu(ctl, picked_cpu);
 	spin_unlock(&ctl->task_lock);
+	destroy_work_on_stack(&task.work);
 	return r;
 }
 
@@ -403,7 +406,7 @@ static int platform_bl_init(struct tee_task_ctl *ctl)
 
 	spin_lock_init(&ctl->task_lock);
 
-	ctl->wq = alloc_workqueue("tee_work", WQ_CPU_INTENSIVE, 0);
+	ctl->wq = alloc_workqueue("tee_work", WQ_PERCPU | WQ_CPU_INTENSIVE, 0);
 	if (ctl->wq == NULL) {
 		pr_err("bad alloc tee_work wq\n");
 		r = -ENOMEM;

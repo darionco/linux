@@ -50,11 +50,8 @@ TEEC_Result TEEC_InitializeContext(const char *name,
 
 	context->fd = 0;
 
-	if (name == NULL)
-		strncpy(context->devname, TEE_TZ_DEVICE_NAME,
-			sizeof(context->devname));
-	else
-		strncpy(context->devname, name, sizeof(context->devname));
+	strscpy(context->devname, name ?: TEE_TZ_DEVICE_NAME,
+		sizeof(context->devname));
 
 	tee = tee_get_tee(context->devname);
 	if (!tee) {
