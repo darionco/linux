@@ -400,11 +400,19 @@
 		 * are polled; the GPU domain (0x13ff0000) is not started by
 		 * the firmware and is not described.
 		 */
+		/*
+		 * No nvmem cells here: the boot firmware programs every
+		 * controller's EDATA from the real efuse and the hardware
+		 * normalizes its readings with exactly those values, so the
+		 * driver converts from EDATA (see lvts_ctrl_fw_init).  A
+		 * cell reference would tie the sensor to the devinfo
+		 * provider: with the built-in device tree there may be no
+		 * atag,devinfo at all, and fw_devlink would defer these
+		 * probes forever, leaving no thermal zones.
+		 */
 		lvts_ap: thermal-sensor@10315000 {
 			compatible = "mediatek,mt6878-lvts-ap";
 			reg = <0x10315000 0x1000>;
-			nvmem-cells = <&lvts_efuse_data1>, <&lvts_efuse_data2>;
-			nvmem-cell-names = "lvts-calib-data-1", "lvts-calib-data-2";
 			#thermal-sensor-cells = <1>;
 			status = "disabled";
 		};
@@ -412,8 +420,6 @@
 		lvts_mcu: thermal-sensor@10316000 {
 			compatible = "mediatek,mt6878-lvts-mcu";
 			reg = <0x10316000 0x1000>;
-			nvmem-cells = <&lvts_efuse_data1>, <&lvts_efuse_data2>;
-			nvmem-cell-names = "lvts-calib-data-1", "lvts-calib-data-2";
 			#thermal-sensor-cells = <1>;
 			status = "disabled";
 		};
