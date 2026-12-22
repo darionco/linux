@@ -22,15 +22,12 @@ properties:
     const: mediatek,mt6878-sspm
 
   reg:
-    minItems: 3
     maxItems: 3
     description:
       The SSPM base block (its control window), its config registers and
       the shared mailbox SRAM the time base is written to.
 
   reg-names:
-    minItems: 3
-    maxItems: 3
     items:
       - const: sspm_base
       - const: cfgreg
@@ -40,9 +37,12 @@ properties:
     maxItems: 1
     description: The IPC interrupt of the coprocessor, kept for the firmware.
 
+  interrupt-names:
+    const: ipc
+
   memory-region:
     maxItems: 1
-    description:
+    description: |
       The shared reserved memory the firmware logs into. The board must
       name the carveout the running LK hands to the SSPM explicitly: the
       fallback lookup by the "mediatek,sspm_ap-shared" mblock compatible
