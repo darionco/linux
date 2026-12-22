@@ -38,6 +38,7 @@ struct tee_tz {
 	struct tee *tee;
 
 	unsigned long shm_paddr;
+	size_t shm_size;
 	void *shm_vaddr;
 	bool shm_cached;
 	struct shm_pool *shm_pool;
