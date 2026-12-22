@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * MediaTek MT6878 APU power controller (RPC): stages w and r, run once per
- * boot by the kernel or from userspace.
+ * MediaTek MT6878 APU power controller (RPC): power the APU on and boot its
+ * RISC-V core, once per boot, from the kernel or from userspace.
  *
  * The SPM sleep program hands the APU a request (SPM2APU_CON APU_ARE_REQ)
  * and waits, without a timeout, for the APU register engine to drop its
@@ -14,8 +14,8 @@
  * The automatic run (autostart, default 0): probe starts a delayed work on
  * the freezable system workqueue. Once the boot has completed
  * (system_state SYSTEM_RUNNING, the same gate as the attribute "stage")
- * it waits autostart_delay seconds (default 20) and then runs stage w
- * followed by stage r, exactly as written to "stage", once per boot and
+ * it waits autostart_delay seconds (default 20) and then runs the power-on
+ * and the RISC-V boot, exactly as w and r written to "stage", once per boot and
  * only when PWR_RDY bit 0 reads 0, no stage has woken the APU in this boot
  * and the device tree gives everything r needs; otherwise it logs why and
  * does nothing. From the start of w until the deep idle is done or the
@@ -28,17 +28,18 @@
  * autostart=0 leaves the stages to userspace, as before.
  *
  * A stage runs once for each write to the device attribute "stage", late,
- * with the platform already brought up:
+ * with the platform already brought up. What it finds is logged at debug
+ * level, timeouts and faults as warnings:
  *
  *   echo a > /sys/bus/platform/drivers/mtk-apu-pwr/190f0000.system-controller/stage
  *
- *  - a (or 1, A): read SPM2APU_CON and the RPC power-ready, nothing else;
- *  - b (or 2, B): a, then the firmware enables the AFC and sends the RPC
+ *  - a (or 1, A), the status check: read SPM2APU_CON and the RPC power-ready, nothing else;
+ *  - b (or 2, B), the wake-up: a, then the firmware enables the AFC and sends the RPC
  *    wake-up request, and the RPC power-ready, FSM stage and power
  *    acknowledge are polled. The wake is sent only when a read the
  *    power-ready as 0; an RPC already awake is not woken again, only
  *    polled;
- *  - w: a, then, only for a fresh RPC (power-ready 0, never woken in this
+ *  - w, the power-on: a, then, only for a fresh RPC (power-ready 0, never woken in this
  *    boot), the wake of b and its three polls, followed at once by the
  *    firmware clock gate enable (CG_EN), with no log, sleep or other
  *    access between the last poll and CG_EN. All results are kept in
@@ -47,7 +48,7 @@
  *    after a b that sent the wake in this boot, w fails with -EPERM. w
  *    runs at most once per boot; a w that has sent its first SMC refuses
  *    any later w with -EPERM;
- *  - r: a, then, after a successful w in this boot and with the
+ *  - r, the RISC-V boot: a, then, after a successful w in this boot and with the
  *    power-ready still at 1, the boot of the APU RISC-V core: the config
  *    and IPI share buffers, the log buffer of the core and the APU IOMMU
  *    (M4U) tables are taken from the device's reserved memory and filled
@@ -78,15 +79,14 @@
  *    the RISC-V core is stopped with op 12 while the APU is awake, the
  *    interrupt is disabled and the APU is left awake.
  *
- * Stages b and w leave the APU awake: they never put it back to sleep, so
+ * The wake-up and the power-on leave the APU awake: they never put it back to sleep, so
  * deep sleep stays blocked (the SPM sees the APU request) until the next
- * reboot or until the RISC-V firmware of stage r takes the APU into deep
- * idle. The AP-side sleep stages s and S are gone: they wrote
- * the RPC directly, and RPC writes from the AP fault, since they are
- * reserved to the secure side. Writing s, S or 4
- * fails with -EPERM and logs why.
+ * reboot or until the booted RISC-V firmware takes the APU into deep
+ * idle. There is no way to put it to sleep from the AP: that would write
+ * the RPC, and RPC writes from the AP fault, since they are reserved to
+ * the secure side. Writing s, S or 4 fails with -EPERM and logs why.
  *
- * In stages a and b each value is logged on its own line right after it
+ * In the status check and the wake-up each value is logged on its own line right after it
  * is read, before the next access, so the log shows how far a stage got
  * if an access faults. A summary line ends each stage. All waits are
  * bounded; on a timeout or a firmware error the stage logs it and stops,
@@ -103,12 +103,12 @@
  * RPC and core control write (AFC, wake-up, clock gates, RISC-V reset and
  * start) is done by the firmware through the SiP call. The only APU blocks
  * the AP accesses are the RISC-V mailbox and the M4U normal bank, and only
- * in stage r, after CG_EN, with the power-ready read at 1 just before each
+ * in the RISC-V boot, after CG_EN, with the power-ready read at 1 just before each
  * batch of accesses. The other APU blocks hang the bus while unpowered and
  * are never touched.
  * SPM2APU_CON is read through the SPM syscon, never written.
  *
- * Diagnostics of stage r that touch no APU register:
+ * Diagnostics of the RISC-V boot that touch no APU register:
  *
  *  - counted interrupt lines: RISC-V mailbox 1, the RISC-V watchdog, the
  *    CE exception and the M4U banks 0 to 3, each requested disabled at
@@ -123,7 +123,7 @@
  *
  * The RISC-V core reaches memory other than its code through the APU
  * IOMMU (M4U), which comes out of every APU power-on at its reset values,
- * with no page table. Stage r therefore programs the M4U normal bank
+ * with no page table. The RISC-V boot therefore programs the M4U normal bank
  * itself, after CG_EN and before the mailbox and the boot calls: control,
  * clock gating, interrupt enables, the redirect address for faulting
  * accesses (a zeroed buffer), the page table base and a full TLB
@@ -145,7 +145,7 @@
  *
  *  - the secure bank (bank 4) init, SiP 0x514 SECURE_BANK_INIT for the
  *    APU M4U, sent in the normal-bank set-up after the redirect address
- *    and before the page table base, once per stage r. The firmware then
+ *    and before the page table base, once per boot. The firmware then
  *    sets up bank 4 itself, which the RISC-V core's code fetch goes
  *    through. A non-zero return stops r before the page table base is
  *    written;
@@ -189,7 +189,7 @@
  * 1 MiB log buffer is a no-map region of its own (memory-region 1), 1 MiB
  * aligned, mapped write-combined by the driver, for the same reasons and
  * because its section maps the whole 1 MiB range. For the same reason
- * the buffers are never freed and the module pins itself once stage r
+ * the buffers are never freed and the module pins itself once that boot
  * has started.
  */
 
@@ -254,7 +254,7 @@
 #define APUSYS_OP_RV_SETUP_APUMMU	30
 #define RCX_PWR_AFC_EN			0
 #define RCX_PWR_WAKEUP_RPC		1
-/* only for stage w, right after a wake from a fresh RPC */
+/* only for the power-on, right after a wake from a fresh RPC */
 #define RCX_PWR_CG_EN			2
 #define RCX_PWR_NUM			3
 
@@ -264,7 +264,7 @@
 #define APU_OFF_SLEEP_TIMEOUT_US	10000
 
 /*
- * APU RISC-V mailbox, stage r only: accessed after CG_EN and only while the
+ * APU RISC-V mailbox, RISC-V boot only: accessed after CG_EN and only while the
  * RPC power-ready reads 1.
  */
 #define APU_MBOX_INBOX(n)		(0x00 + 4 * (n))
@@ -315,7 +315,7 @@
 #define APU_RV_SPURIOUS_MAX		16
 
 /*
- * APU IOMMU (M4U) normal bank, stage r only: accessed after CG_EN and only
+ * APU IOMMU (M4U) normal bank, RISC-V boot only: accessed after CG_EN and only
  * while the RPC power-ready reads 1. Banks 1 to 4 behind it are never
  * mapped, read or written; bank 4 is set up and its fault read only by
  * the firmware, through the secure control calls below. All accesses are
@@ -548,7 +548,7 @@ MODULE_PARM_DESC(boot_cycle,
 static bool autostart;
 module_param(autostart, bool, 0644);
 MODULE_PARM_DESC(autostart,
-		 "Run stages w then r once per boot, autostart_delay s after the boot has completed (default 0; 0: stages from the attribute \"stage\" only; read when the run is due)");
+		 "Power on the APU and boot its RISC-V core once per boot, autostart_delay s after the boot has completed (default 0; 0: stages from the attribute \"stage\" only; read when the run is due)");
 
 static unsigned int autostart_delay = 20;
 module_param(autostart_delay, uint, 0444);
@@ -561,7 +561,7 @@ enum apu_stage {
 	APU_STAGE_B,
 	APU_STAGE_W,
 	APU_STAGE_R,
-	/* the removed AP-side sleep stages s and S; never run */
+	/* s and S, sleep from the AP: always refused */
 	APU_STAGE_RPC_SLEEP,
 };
 
@@ -574,7 +574,7 @@ static const char mtk_apu_pwr_stage_name[] = {
 	[APU_STAGE_RPC_SLEEP] = 's',
 };
 
-/* the M4U page table of stage r, chosen with the attribute "m4u" */
+/* the M4U page table, chosen with the attribute "m4u" */
 enum apu_m4u_mode {
 	/* config and share buffer pages at IOVA = physical address */
 	APU_M4U_IDENTITY,
@@ -587,7 +587,7 @@ static const char * const mtk_apu_m4u_mode_name[] = {
 	[APU_M4U_EMPTY] = "empty",
 };
 
-/* the RISC-V boot calls of stage r, in this order, all with a2 = 0 */
+/* the RISC-V boot calls, in this order, all with a2 = 0 */
 static const struct mtk_apu_pwr_rv_op {
 	unsigned long op;
 	const char *name;
@@ -601,7 +601,7 @@ static const struct mtk_apu_pwr_rv_op {
 };
 
 /*
- * The interrupt lines stage r only counts, by interrupt-names; all optional
+ * The interrupt lines the RISC-V boot only counts, by interrupt-names; all optional
  * in the DT. Their handler never reads or writes a register.
  */
 /* the secure bank line, whose first interrupt asks for the fault dump */
@@ -626,9 +626,9 @@ struct mtk_apu_cnt_irq {
 	ktime_t first;
 };
 
-/* state of the RISC-V core, as far as stage r knows it */
+/* state of the RISC-V core, as far as the driver knows it */
 enum apu_rv_state {
-	/* stage r has not started it */
+	/* not started */
 	APU_RV_NONE,
 	/* boot calls sent, INIT awaited */
 	APU_RV_BOOTING,
@@ -663,7 +663,7 @@ static const char * const mtk_apu_pwr_smc_stop[RCX_PWR_NUM] = {
 	[RCX_PWR_CG_EN] = "CG_EN SMC",
 };
 
-/* the three wake polls of stages b and w, in this order */
+/* the three wake polls, in this order */
 static const struct mtk_apu_pwr_wake_poll {
 	u32 reg;
 	u32 mask;
@@ -686,7 +686,7 @@ enum apu_val {
 	V_NUM
 };
 
-/* stage w: everything up to CG_EN, logged only after CG_EN has returned */
+/* power-on: everything up to CG_EN, logged only after CG_EN has returned */
 struct mtk_apu_pwr_w_rec {
 	long a0[RCX_PWR_NUM];
 	bool sent[RCX_PWR_NUM];
@@ -707,13 +707,13 @@ struct mtk_apu_pwr {
 	enum apu_stage last;
 	bool last_ok;
 	bool locked;
-	/* a stage w has sent its first SMC in this boot */
+	/* a power-on has sent its first SMC in this boot */
 	bool w_used;
 	/* a wake-up SMC has been sent in this boot, by b or w */
 	bool wake_sent;
-	/* a stage w has succeeded in this boot: CG_EN right after a wake */
+	/* a power-on has succeeded in this boot: CG_EN right after a wake */
 	bool w_ok;
-	/* a stage r has started in this boot */
+	/* a RISC-V boot has started in this boot */
 	bool r_used;
 	/* why the last stage stopped or was refused, NULL when it was done */
 	const char *last_stop;
@@ -734,7 +734,7 @@ struct mtk_apu_pwr {
 	bool auto_active;
 	ktime_t auto_t0;
 
-	/* stage r; mbox, rv_irq and the pool are optional in the DT */
+	/* RISC-V boot; mbox, rv_irq and the pool are optional in the DT */
 	void __iomem *mbox;
 	int rv_irq;
 	bool rv_pool;
@@ -742,7 +742,7 @@ struct mtk_apu_pwr {
 	struct resource rv_fw;
 	bool rv_have_fw;
 	/*
-	 * Guards the fields below. Held by stage r around its mailbox and
+	 * Guards the fields below. Held by the RISC-V boot around its mailbox and
 	 * SiP accesses, by the interrupt thread while it handles a message
 	 * and by the deep idle timeout; never held while waiting for INIT.
 	 */
@@ -775,7 +775,7 @@ struct mtk_apu_pwr {
 	struct delayed_work rv_di_work;
 
 	/*
-	 * Stage r, the M4U normal bank (optional in the DT) and its tables,
+	 * RISC-V boot, the M4U normal bank (optional in the DT) and its tables,
 	 * never freed. m4u_mode is guarded by lock, the rest by rv_lock.
 	 */
 	void __iomem *m4u;
@@ -945,7 +945,7 @@ static void mtk_apu_pwr_dump(struct mtk_apu_pwr *apu)
 	mtk_apu_pwr_rd(apu, APU_RPC_STATUS, "STATUS", -1);
 }
 
-/* stage a: read only */
+/* status check: read only */
 static void mtk_apu_pwr_stage_a(struct mtk_apu_pwr *apu)
 {
 	mtk_apu_pwr_rd_spm(apu, V_SPM_BEFORE);
@@ -953,10 +953,10 @@ static void mtk_apu_pwr_stage_a(struct mtk_apu_pwr *apu)
 }
 
 /*
- * stage b: wake the RPC through the firmware; nothing beyond it touched.
+ * Wake-up: wake the RPC through the firmware; nothing beyond it touched.
  * A wake request to an RPC that is already awake may restart its power-on
  * sequence, which the polls cannot see, so the wake is only sent while
- * the power-ready read by stage a is 0.
+ * the power-ready read by the status check is 0.
  */
 static const char *mtk_apu_pwr_stage_b(struct mtk_apu_pwr *apu)
 {
@@ -984,7 +984,7 @@ static const char *mtk_apu_pwr_stage_b(struct mtk_apu_pwr *apu)
 }
 
 /*
- * Stage w: the wake of b, then CG_EN at once, for an RPC that stage a read
+ * Power-on: the wake-up, then CG_EN at once, for an RPC the status check read
  * asleep (power-ready 0). From the first SMC to the return of CG_EN only
  * the SiP calls and the poll reads run: no log, no sleep after the last
  * poll, no other access. The results are logged afterwards.
@@ -1073,7 +1073,7 @@ static const char *mtk_apu_pwr_stage_w(struct mtk_apu_pwr *apu)
 }
 
 /*
- * Stage r: the APU RISC-V boot and its deep idle. Messages from the
+ * The APU RISC-V boot and its deep idle. Messages from the
  * interrupt thread and the deep idle timeout are logged with "rv:".
  */
 
@@ -1247,7 +1247,7 @@ static void mtk_apu_auto_end(struct mtk_apu_pwr *apu, const char *stage,
 }
 
 /*
- * The end of the window of stage r, once per boot: the final interrupt
+ * The end of the window of the RISC-V boot, once per boot: the final interrupt
  * counts and message counts, after a stop or once the deep idle is
  * reached, not before. The counted lines go on counting until then.
  * rv_lock held.
@@ -1635,13 +1635,13 @@ static int mtk_apu_rv_alloc(struct mtk_apu_pwr *apu)
 	/* a pool allocation that fails prints nothing by itself */
 	apu->rv_cfg = dma_alloc_coherent(apu->dev, APU_CONFIG_SIZE,
 					 &apu->rv_cfg_da, GFP_KERNEL);
-	dev_dbg(apu->dev, "stage r: config buffer: %zu bytes at %pad%s\n",
+	dev_dbg(apu->dev, "RISC-V boot: config buffer: %zu bytes at %pad%s\n",
 		APU_CONFIG_SIZE, &apu->rv_cfg_da,
 		apu->rv_cfg ? "" : ": allocation failed");
 
 	apu->rv_shm = dma_alloc_coherent(apu->dev, APU_SHARE_SIZE,
 					 &apu->rv_shm_da, GFP_KERNEL);
-	dev_dbg(apu->dev, "stage r: share buffer: %zu bytes at %pad (RX +0x%x, TX +0x%x)%s\n",
+	dev_dbg(apu->dev, "RISC-V boot: share buffer: %zu bytes at %pad (RX +0x%x, TX +0x%x)%s\n",
 		APU_SHARE_SIZE, &apu->rv_shm_da, APU_SHARE_RX_OFS,
 		APU_SHARE_TX_OFS, apu->rv_shm ? "" : ": allocation failed");
 
@@ -1650,7 +1650,7 @@ static int mtk_apu_rv_alloc(struct mtk_apu_pwr *apu)
 
 	if (upper_32_bits(apu->rv_cfg_da + APU_CONFIG_SIZE - 1) ||
 	    upper_32_bits(apu->rv_shm_da + APU_SHARE_SIZE - 1)) {
-		dev_dbg(apu->dev, "stage r: a buffer is above 4 GiB\n");
+		dev_dbg(apu->dev, "RISC-V boot: a buffer is above 4 GiB\n");
 		return -ERANGE;
 	}
 
@@ -1703,16 +1703,16 @@ static void mtk_apu_rv_fill_config(struct mtk_apu_pwr *apu)
 	log[APU_LOG_F_IOVA_H] = cpu_to_le32(upper_32_bits(apu->rv_log_da));
 	log[APU_LOG_F_LBC_SZ] = cpu_to_le32(APU_LOG_LBC_SZ);
 
-	dev_dbg(apu->dev, "stage r: config header: magic 0x%08x rev %u entry_offset %u size %zu\n",
+	dev_dbg(apu->dev, "RISC-V boot: config header: magic 0x%08x rev %u entry_offset %u size %zu\n",
 		APU_CONFIG_MAGIC, APU_CONFIG_REV,
 		(u32)offsetof(struct mtk_apu_rv_config, entry), sizeof(*cfg));
-	dev_dbg(apu->dev, "stage r: config entries: %u %u %u %u %u %u\n",
+	dev_dbg(apu->dev, "RISC-V boot: config entries: %u %u %u %u %u %u\n",
 		entry[0], entry[1], entry[2], entry[3], entry[4], entry[5]);
-	dev_dbg(apu->dev, "stage r: config time: offset %llu ns, diff %llu, diff_cycle %llu (counter %llu at %u Hz)\n",
+	dev_dbg(apu->dev, "RISC-V boot: config time: offset %llu ns, diff %llu, diff_cycle %llu (counter %llu at %u Hz)\n",
 		ns, diff, diff_cycle, ticks, arch_timer_get_rate());
-	dev_dbg(apu->dev, "stage r: config IPI: in_buf_da %pad, out_buf_da %pad\n",
+	dev_dbg(apu->dev, "RISC-V boot: config IPI: in_buf_da %pad, out_buf_da %pad\n",
 		&in_da, &out_da);
-	dev_dbg(apu->dev, "stage r: config logger (+%zu): iova 0x%08x iova_h 0x%08x aov_iova 0x%08x aov_iova_h 0x%08x aov_buf_sz 0x%x lbc_sz 0x%x\n",
+	dev_dbg(apu->dev, "RISC-V boot: config logger (+%zu): iova 0x%08x iova_h 0x%08x aov_iova 0x%08x aov_iova_h 0x%08x aov_buf_sz 0x%x lbc_sz 0x%x\n",
 		offsetof(struct mtk_apu_rv_config, logger_init_info),
 		le32_to_cpu(log[APU_LOG_F_IOVA]),
 		le32_to_cpu(log[APU_LOG_F_IOVA_H]),
@@ -1733,13 +1733,13 @@ static bool mtk_apu_m4u_da_ok(struct mtk_apu_pwr *apu, const char *what,
 	u64 end = (u64)da + size;
 
 	if (pa != da || upper_32_bits(end - 1) || !IS_ALIGNED(da, align)) {
-		dev_dbg(apu->dev, "stage r: %s at %pad (PA %pa): not below 4 GiB, %zu-byte aligned and at IOVA = PA\n",
+		dev_dbg(apu->dev, "RISC-V boot: %s at %pad (PA %pa): not below 4 GiB, %zu-byte aligned and at IOVA = PA\n",
 			what, &da, &pa, align);
 		return false;
 	}
 
 	if (end > APU_HYP_WIN_START && da < APU_HYP_WIN_END) {
-		dev_dbg(apu->dev, "stage r: %s at %pad, %zu bytes: inside the hypervisor window 0x%08llx-0x%08llx\n",
+		dev_dbg(apu->dev, "RISC-V boot: %s at %pad, %zu bytes: inside the hypervisor window 0x%08llx-0x%08llx\n",
 			what, &da, size, APU_HYP_WIN_START,
 			APU_HYP_WIN_END - 1);
 		return false;
@@ -1761,19 +1761,19 @@ static int mtk_apu_m4u_alloc(struct mtk_apu_pwr *apu)
 
 	apu->m4u_l1 = dma_alloc_coherent(dev, APU_M4U_L1_SIZE,
 					 &apu->m4u_l1_da, GFP_KERNEL);
-	dev_dbg(dev, "stage r: M4U level-1 table: %u bytes at %pad%s\n",
+	dev_dbg(dev, "RISC-V boot: M4U level-1 table: %u bytes at %pad%s\n",
 		APU_M4U_L1_SIZE, &apu->m4u_l1_da,
 		apu->m4u_l1 ? "" : ": allocation failed");
 
 	apu->m4u_l2 = dma_alloc_coherent(dev, APU_M4U_L2_SIZE,
 					 &apu->m4u_l2_da, GFP_KERNEL);
-	dev_dbg(dev, "stage r: M4U level-2 table: %u bytes at %pad%s\n",
+	dev_dbg(dev, "RISC-V boot: M4U level-2 table: %u bytes at %pad%s\n",
 		APU_M4U_L2_SIZE, &apu->m4u_l2_da,
 		apu->m4u_l2 ? "" : ": allocation failed");
 
 	apu->m4u_ivrp = dma_alloc_coherent(dev, APU_M4U_IVRP_SIZE,
 					   &apu->m4u_ivrp_da, GFP_KERNEL);
-	dev_dbg(dev, "stage r: M4U redirect buffer: %u bytes at %pad%s\n",
+	dev_dbg(dev, "RISC-V boot: M4U redirect buffer: %u bytes at %pad%s\n",
 		APU_M4U_IVRP_SIZE, &apu->m4u_ivrp_da,
 		apu->m4u_ivrp ? "" : ": allocation failed");
 
@@ -1811,9 +1811,9 @@ static int mtk_apu_rv_log_alloc(struct mtk_apu_pwr *apu)
 	struct resource *res = &apu->rv_log_res;
 	struct device *dev = apu->dev;
 
-	dev_dbg(dev, "stage r: log buffer region %pR\n", res);
+	dev_dbg(dev, "RISC-V boot: log buffer region %pR\n", res);
 	if (resource_size(res) < APU_LOG_SIZE) {
-		dev_dbg(dev, "stage r: log buffer region smaller than %u bytes\n",
+		dev_dbg(dev, "RISC-V boot: log buffer region smaller than %u bytes\n",
 			APU_LOG_SIZE);
 		return -ERANGE;
 	}
@@ -1824,20 +1824,20 @@ static int mtk_apu_rv_log_alloc(struct mtk_apu_pwr *apu)
 		return -ERANGE;
 	if (APU_M4U_L1_INDEX(lower_32_bits(apu->rv_log_da)) ==
 	    APU_M4U_L1_INDEX(lower_32_bits(apu->rv_cfg_da))) {
-		dev_dbg(dev, "stage r: log buffer %pad in the 1 MiB range of the config buffer %pad\n",
+		dev_dbg(dev, "RISC-V boot: log buffer %pad in the 1 MiB range of the config buffer %pad\n",
 			&apu->rv_log_da, &apu->rv_cfg_da);
 		return -ERANGE;
 	}
 
 	apu->rv_log = devm_memremap(dev, res->start, APU_LOG_SIZE, MEMREMAP_WC);
 	if (IS_ERR(apu->rv_log)) {
-		dev_warn_ratelimited(dev, "stage r: log buffer not mapped: %ld\n",
+		dev_warn_ratelimited(dev, "RISC-V boot: log buffer not mapped: %ld\n",
 				     PTR_ERR(apu->rv_log));
 		apu->rv_log = NULL;
 		return -ENOMEM;
 	}
 	memset(apu->rv_log, 0, APU_LOG_SIZE);
-	dev_dbg(dev, "stage r: log buffer: %u bytes at %pad, zeroed\n",
+	dev_dbg(dev, "RISC-V boot: log buffer: %u bytes at %pad, zeroed\n",
 		APU_LOG_SIZE, &apu->rv_log_da);
 
 	return 0;
@@ -1855,7 +1855,7 @@ static void mtk_apu_m4u_map(struct mtk_apu_pwr *apu, dma_addr_t da,
 	u32 pte = mtk_apu_m4u_page(da);
 
 	apu->m4u_l2[i] = cpu_to_le32(pte);
-	dev_dbg(apu->dev, "stage r: M4U L2[0x%02x] (+0x%03zx) = 0x%08x: IOVA %pad -> PA %pad (%s)\n",
+	dev_dbg(apu->dev, "RISC-V boot: M4U L2[0x%02x] (+0x%03zx) = 0x%08x: IOVA %pad -> PA %pad (%s)\n",
 		i, i * sizeof(*apu->m4u_l2), pte, &da, &da, what);
 }
 
@@ -1875,17 +1875,17 @@ static int mtk_apu_m4u_fill(struct mtk_apu_pwr *apu, enum apu_m4u_mode mode)
 			 APU_M4U_PT_BASE_PA_31_7) |
 			FIELD_PREP(APU_M4U_PT_BASE_PA_34_32,
 				   upper_32_bits(apu->m4u_l1_da));
-	dev_dbg(apu->dev, "stage r: M4U PT_BASE value 0x%08x, IVRP_PADDR value 0x%08x\n",
+	dev_dbg(apu->dev, "RISC-V boot: M4U PT_BASE value 0x%08x, IVRP_PADDR value 0x%08x\n",
 		apu->m4u_ttbr, lower_32_bits(apu->m4u_ivrp_da) |
 		upper_32_bits(apu->m4u_ivrp_da));
 
 	if (mode == APU_M4U_EMPTY) {
-		dev_dbg(apu->dev, "stage r: m4u=empty: every level-1 entry 0, the level-2 table not linked\n");
+		dev_dbg(apu->dev, "RISC-V boot: m4u=empty: every level-1 entry 0, the level-2 table not linked\n");
 		return 0;
 	}
 
 	if (APU_M4U_L1_INDEX(shm) != i) {
-		dev_dbg(apu->dev, "stage r: config 0x%08x and share buffer 0x%08x are not in one 1 MiB range\n",
+		dev_dbg(apu->dev, "RISC-V boot: config 0x%08x and share buffer 0x%08x are not in one 1 MiB range\n",
 			cfg, shm);
 		return -ERANGE;
 	}
@@ -1893,7 +1893,7 @@ static int mtk_apu_m4u_fill(struct mtk_apu_pwr *apu, enum apu_m4u_mode mode)
 	l1e = (lower_32_bits(apu->m4u_l2_da) & APU_M4U_L1_TABLE_ADDR) |
 	      APU_M4U_L1_TABLE;
 	apu->m4u_l1[i] = cpu_to_le32(l1e);
-	dev_dbg(apu->dev, "stage r: M4U L1[0x%03x] (+0x%04zx) = 0x%08x: level-2 table at %pad\n",
+	dev_dbg(apu->dev, "RISC-V boot: M4U L1[0x%03x] (+0x%04zx) = 0x%08x: level-2 table at %pad\n",
 		i, i * sizeof(*apu->m4u_l1), l1e, &apu->m4u_l2_da);
 
 	mtk_apu_m4u_map(apu, apu->rv_cfg_da, "config");
@@ -1903,7 +1903,7 @@ static int mtk_apu_m4u_fill(struct mtk_apu_pwr *apu, enum apu_m4u_mode mode)
 	l1e = (lower_32_bits(apu->rv_log_da) & APU_M4U_L1_SECTION_ADDR) |
 	      APU_M4U_L1_SECTION;
 	apu->m4u_l1[i] = cpu_to_le32(l1e);
-	dev_dbg(apu->dev, "stage r: M4U L1[0x%03x] (+0x%04zx) = 0x%08x: 1 MiB section, IOVA %pad -> PA %pad (log buffer)\n",
+	dev_dbg(apu->dev, "RISC-V boot: M4U L1[0x%03x] (+0x%04zx) = 0x%08x: 1 MiB section, IOVA %pad -> PA %pad (log buffer)\n",
 		i, i * sizeof(*apu->m4u_l1), l1e, &apu->rv_log_da,
 		&apu->rv_log_da);
 
@@ -1914,7 +1914,7 @@ static u32 mtk_apu_m4u_rd(struct mtk_apu_pwr *apu, u32 reg, const char *name)
 {
 	u32 val = readl(apu->m4u + reg);
 
-	dev_dbg(apu->dev, "stage r: M4U %s (0x%03x) = 0x%08x\n",
+	dev_dbg(apu->dev, "RISC-V boot: M4U %s (0x%03x) = 0x%08x\n",
 		name, reg, val);
 
 	return val;
@@ -1924,7 +1924,7 @@ static void mtk_apu_m4u_wr(struct mtk_apu_pwr *apu, u32 reg, const char *name,
 			   u32 val)
 {
 	writel(val, apu->m4u + reg);
-	dev_dbg(apu->dev, "stage r: M4U %s (0x%03x) <- 0x%08x\n",
+	dev_dbg(apu->dev, "RISC-V boot: M4U %s (0x%03x) <- 0x%08x\n",
 		name, reg, val);
 }
 
@@ -1948,11 +1948,11 @@ static int mtk_apu_m4u_cpe_wait(struct mtk_apu_pwr *apu, const char *what)
 	ret = readl_poll_timeout(apu->m4u + APU_M4U_CPE_DONE, val, val,
 				 APU_M4U_CPE_POLL_US, APU_M4U_CPE_TIMEOUT_US);
 	if (ret) {
-		dev_warn_ratelimited(apu->dev, "stage r: M4U %s: CPE_DONE (0x%03x) != 0: timeout after %u us, 0x%08x\n",
+		dev_warn_ratelimited(apu->dev, "RISC-V boot: M4U %s: CPE_DONE (0x%03x) != 0: timeout after %u us, 0x%08x\n",
 				     what, APU_M4U_CPE_DONE, APU_M4U_CPE_TIMEOUT_US, val);
 		return ret;
 	}
-	dev_dbg(apu->dev, "stage r: M4U %s: CPE_DONE (0x%03x) != 0: ok after %lld us, 0x%08x\n",
+	dev_dbg(apu->dev, "RISC-V boot: M4U %s: CPE_DONE (0x%03x) != 0: ok after %lld us, 0x%08x\n",
 		what, APU_M4U_CPE_DONE, ktime_us_delta(ktime_get(), start),
 		val);
 	mtk_apu_m4u_wr(apu, APU_M4U_CPE_DONE, "CPE_DONE", 0);
@@ -1961,7 +1961,7 @@ static int mtk_apu_m4u_cpe_wait(struct mtk_apu_pwr *apu, const char *what)
 }
 
 /*
- * The hypervisor's type2 query, a1..a7 = 0, once per stage r before the
+ * The hypervisor's type2 query, a1..a7 = 0, once per RISC-V boot before the
  * M4U set-up. Only a return of 1 means the hypervisor holds PT_BASE.
  */
 static void mtk_apu_m4u_type2_query(struct mtk_apu_pwr *apu)
@@ -1970,7 +1970,7 @@ static void mtk_apu_m4u_type2_query(struct mtk_apu_pwr *apu)
 
 	arm_smccc_smc(APU_HYP_SMC_TYPE2_QUERY, 0, 0, 0, 0, 0, 0, 0, &res);
 	apu->m4u_type2 = res.a0 == APU_HYP_TYPE2_ON;
-	dev_dbg(apu->dev, "stage r: SMC 0x%08x (hyp-mmu type2 query) returned 0x%lx: type2 %s\n",
+	dev_dbg(apu->dev, "RISC-V boot: SMC 0x%08x (hyp-mmu type2 query) returned 0x%lx: type2 %s\n",
 		APU_HYP_SMC_TYPE2_QUERY, res.a0,
 		apu->m4u_type2 ? "on" : "off");
 }
@@ -1987,14 +1987,14 @@ static const char *mtk_apu_m4u_sync_range(struct mtk_apu_pwr *apu, u64 lo,
 	struct arm_smccc_res res;
 
 	if (!apu->m4u_type2) {
-		dev_dbg(apu->dev, "stage r: type2 off: no SMC 0x%08x, IOVA 0x%09llx-0x%09llx (%s) not pushed\n",
+		dev_dbg(apu->dev, "RISC-V boot: type2 off: no SMC 0x%08x, IOVA 0x%09llx-0x%09llx (%s) not pushed\n",
 			APU_HYP_SMC_TYPE2_SYNC, lo, hi, what);
 		return NULL;
 	}
 
 	arm_smccc_smc(APU_HYP_SMC_TYPE2_SYNC, start, end, APU_HYP_TAB_APU,
 		      0, 0, 0, 0, &res);
-	dev_dbg(apu->dev, "stage r: SMC 0x%08x (hyp-mmu type2 sync) a1 0x%08x a2 0x%08x a3 %u (IOVA 0x%09llx-0x%09llx, %s) returned 0x%lx\n",
+	dev_dbg(apu->dev, "RISC-V boot: SMC 0x%08x (hyp-mmu type2 sync) a1 0x%08x a2 0x%08x a3 %u (IOVA 0x%09llx-0x%09llx, %s) returned 0x%lx\n",
 		APU_HYP_SMC_TYPE2_SYNC, start, end, APU_HYP_TAB_APU, lo, hi,
 		what, res.a0);
 	if (res.a0)
@@ -2046,7 +2046,7 @@ static const char *mtk_apu_m4u_sec_init(struct mtk_apu_pwr *apu)
 
 	arm_smccc_smc(MTK_SIP_IOMMU_SECURE_CONTROL, APU_M4U_SEC_INIT_ARG,
 		      0, 0, 0, 0, 0, 0, &res);
-	dev_dbg(apu->dev, "stage r: SMC 0x%08x (M4U secure control) a1 0x%08x (APU, id %u, bank %u, SECURE_BANK_INIT) returned %ld (0x%lx)\n",
+	dev_dbg(apu->dev, "RISC-V boot: SMC 0x%08x (M4U secure control) a1 0x%08x (APU, id %u, bank %u, SECURE_BANK_INIT) returned %ld (0x%lx)\n",
 		(u32)MTK_SIP_IOMMU_SECURE_CONTROL, APU_M4U_SEC_INIT_ARG,
 		APU_M4U_SEC_ID, APU_M4U_SEC_BANK, (long)res.a0, res.a0);
 
@@ -2091,7 +2091,7 @@ static const char *mtk_apu_m4u_init(struct mtk_apu_pwr *apu,
 
 	ctrl = mtk_apu_m4u_rd(apu, APU_M4U_CTRL, "CTRL");
 	if (ctrl & APU_M4U_CTRL_SYNC_INVLDT_EN) {
-		dev_dbg(apu->dev, "stage r: M4U CTRL bit 3 set: already set up, registers not written, no secure bank init\n");
+		dev_dbg(apu->dev, "RISC-V boot: M4U CTRL bit 3 set: already set up, registers not written, no secure bank init\n");
 	} else {
 		ctrl |= APU_M4U_CTRL_MON_EN | APU_M4U_CTRL_SYNC_INVLDT_EN;
 		mtk_apu_m4u_wr(apu, APU_M4U_CTRL, "CTRL", ctrl);
@@ -2116,7 +2116,7 @@ static const char *mtk_apu_m4u_init(struct mtk_apu_pwr *apu,
 	rb[1].exp = ctrl;
 
 	if (mode == APU_M4U_EMPTY) {
-		dev_dbg(apu->dev, "stage r: m4u=empty: no SMC 0x%08x, no range invalidate\n",
+		dev_dbg(apu->dev, "RISC-V boot: m4u=empty: no SMC 0x%08x, no range invalidate\n",
 			APU_HYP_SMC_TYPE2_SYNC);
 	} else {
 		/* the entries are out before the hypervisor reads them */
@@ -2135,16 +2135,16 @@ static const char *mtk_apu_m4u_init(struct mtk_apu_pwr *apu,
 
 	if (apu->m4u_type2) {
 		rb[0].exp = APU_M4U_PT_BASE_HYP;
-		dev_dbg(apu->dev, "stage r: M4U PT_BASE readback rule: type2 on, the hypervisor's table 0x%08x (written 0x%08x)\n",
+		dev_dbg(apu->dev, "RISC-V boot: M4U PT_BASE readback rule: type2 on, the hypervisor's table 0x%08x (written 0x%08x)\n",
 			APU_M4U_PT_BASE_HYP, apu->m4u_ttbr);
 	} else {
-		dev_dbg(apu->dev, "stage r: M4U PT_BASE readback rule: type2 off, the value written 0x%08x\n",
+		dev_dbg(apu->dev, "RISC-V boot: M4U PT_BASE readback rule: type2 off, the value written 0x%08x\n",
 			apu->m4u_ttbr);
 	}
 
 	for (i = 0; i < ARRAY_SIZE(rb); i++) {
 		val = readl(apu->m4u + rb[i].reg);
-		dev_dbg(apu->dev, "stage r: M4U readback %s (0x%03x) = 0x%08x, expected 0x%08x%s\n",
+		dev_dbg(apu->dev, "RISC-V boot: M4U readback %s (0x%03x) = 0x%08x, expected 0x%08x%s\n",
 			rb[i].name, rb[i].reg, val, rb[i].exp,
 			val == rb[i].exp ? "" : ": unexpected");
 		if (val != rb[i].exp)
@@ -2171,11 +2171,11 @@ static void mtk_apu_m4u_log_fault(struct mtk_apu_pwr *apu, u32 st, u32 va,
 	else if (apu->rv_log && iova >> 20 == (u64)apu->rv_log_da >> 20)
 		what = "log buffer";
 
-	dev_warn_ratelimited(apu->dev, "stage r: M4U fault %u, %lld us after op 11: FAULT_ST1 (0x%03x) = 0x%08x, FAULT_VA (0x%03x) = 0x%08x, INVLD_PA (0x%03x) = 0x%08x, INT_ID (0x%03x) = 0x%08x\n",
+	dev_warn_ratelimited(apu->dev, "RISC-V boot: M4U fault %u, %lld us after op 11: FAULT_ST1 (0x%03x) = 0x%08x, FAULT_VA (0x%03x) = 0x%08x, INVLD_PA (0x%03x) = 0x%08x, INT_ID (0x%03x) = 0x%08x\n",
 			     apu->m4u_logged, ktime_us_delta(ktime_get(), apu->rv_t_start),
 			     APU_M4U_FAULT_ST1, st, APU_M4U_MMU0_FAULT_VA, va,
 			     APU_M4U_MMU0_INVLD_PA, pa, APU_M4U_MMU0_INT_ID, id);
-	dev_dbg(apu->dev, "stage r: M4U fault %u: MMU0 translation fault %s, IOVA 0x%09llx (%s), %s, layer %u, PA bits 34:32 = %lu, port %lu\n",
+	dev_dbg(apu->dev, "RISC-V boot: M4U fault %u: MMU0 translation fault %s, IOVA 0x%09llx (%s), %s, layer %u, PA bits 34:32 = %lu, port %lu\n",
 		apu->m4u_logged,
 		st & APU_M4U_FAULT_ST1_MMU0_TF ? "yes" : "no", iova, what,
 		va & APU_M4U_FAULT_VA_WRITE ? "write" : "read",
@@ -2201,7 +2201,7 @@ static void mtk_apu_m4u_check(struct mtk_apu_pwr *apu)
 	rdy = readl(apu->rpc + APU_RPC_INTF_PWR_RDY);
 	if (!(rdy & APU_RPC_PWR_RDY)) {
 		apu->m4u_off = true;
-		dev_dbg(apu->dev, "stage r: PWR_RDY = 0x%08x in the INIT wait: the M4U is no longer read\n",
+		dev_dbg(apu->dev, "RISC-V boot: PWR_RDY = 0x%08x in the INIT wait: the M4U is no longer read\n",
 			rdy);
 		return;
 	}
@@ -2229,7 +2229,7 @@ static void mtk_apu_m4u_check(struct mtk_apu_pwr *apu)
 	writel(clr, apu->m4u + APU_M4U_INT_CONTROL0);
 	if (!apu->m4u_clr_logged) {
 		apu->m4u_clr_logged = true;
-		dev_dbg(apu->dev, "stage r: M4U fault cleared: INT_CONTROL0 (0x%03x) 0x%08x <- 0x%08x, reads 0x%08x\n",
+		dev_dbg(apu->dev, "RISC-V boot: M4U fault cleared: INT_CONTROL0 (0x%03x) 0x%08x <- 0x%08x, reads 0x%08x\n",
 			APU_M4U_INT_CONTROL0, ctl, clr,
 			readl(apu->m4u + APU_M4U_INT_CONTROL0));
 	}
@@ -2429,19 +2429,19 @@ static void mtk_apu_m4u4_summary(struct mtk_apu_pwr *apu)
 	/* pairs with the thread: first is read after the count */
 	smp_rmb();
 	if (!n) {
-		dev_dbg(apu->dev, "stage r: m4u4 interrupt (SPI %lu): count 0, line %s\n",
+		dev_dbg(apu->dev, "RISC-V boot: m4u4 interrupt (SPI %lu): count 0, line %s\n",
 			c->spi, apu->m4u4_on ? "enabled" : "disabled");
 		return;
 	}
 
-	dev_dbg(apu->dev, "stage r: m4u4 interrupt (SPI %lu): count %u, first at %lld us from op 11, %u serviced (TF_DUMP a0 not 0: %u, invalidate timeouts: %u), %u logged, %u distinct IOVAs, line %s%s\n",
+	dev_dbg(apu->dev, "RISC-V boot: m4u4 interrupt (SPI %lu): count %u, first at %lld us from op 11, %u serviced (TF_DUMP a0 not 0: %u, invalidate timeouts: %u), %u logged, %u distinct IOVAs, line %s%s\n",
 		c->spi, n, ktime_us_delta(READ_ONCE(c->first), apu->rv_t_start),
 		apu->m4u4_serviced, apu->m4u4_dump_err, apu->m4u4_inv_fail,
 		apu->m4u4_logged, apu->m4u4_nseen,
 		apu->m4u4_on ? "enabled" : "disabled: ",
 		apu->m4u4_on ? "" : apu->m4u4_off_why);
 	for (i = 0; i < apu->m4u4_nseen; i++)
-		dev_dbg(apu->dev, "stage r: m4u4 IOVA %u: 0x%09llx, %s\n",
+		dev_dbg(apu->dev, "RISC-V boot: m4u4 IOVA %u: 0x%09llx, %s\n",
 			i, apu->m4u4_seen[i],
 			mtk_apu_m4u_tf_where(apu, apu->m4u4_seen[i]));
 }
@@ -2471,7 +2471,7 @@ static void mtk_apu_m4u_summary(struct mtk_apu_pwr *apu)
 {
 	u32 rdy;
 
-	dev_dbg(apu->dev, "stage r: M4U: %u fault reads in %lld us after op 11, %u logged\n",
+	dev_dbg(apu->dev, "RISC-V boot: M4U: %u fault reads in %lld us after op 11, %u logged\n",
 		apu->m4u_faults, ktime_us_delta(ktime_get(), apu->rv_t_start),
 		apu->m4u_logged);
 
@@ -2509,7 +2509,7 @@ static irqreturn_t mtk_apu_cnt_irq_handler(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-/* when stage r starts, rv_lock held; touches the interrupt controller only */
+/* when the RISC-V boot starts, rv_lock held; touches the interrupt controller only */
 static void mtk_apu_cnt_irq_enable(struct mtk_apu_pwr *apu)
 {
 	struct mtk_apu_cnt_irq *c;
@@ -2522,7 +2522,7 @@ static void mtk_apu_cnt_irq_enable(struct mtk_apu_pwr *apu)
 		if (i == APU_CNT_IRQ_M4U4)
 			apu->m4u4_on = true;
 		enable_irq(c->irq);
-		dev_dbg(apu->dev, "stage r: %s interrupt (SPI %lu, IRQ %d) enabled, %s\n",
+		dev_dbg(apu->dev, "RISC-V boot: %s interrupt (SPI %lu, IRQ %d) enabled, %s\n",
 			c->name, c->spi, c->irq,
 			i == APU_CNT_IRQ_M4U4 ? "serviced on every interrupt" :
 			"counted only");
@@ -2538,7 +2538,7 @@ static void mtk_apu_cnt_irq_summary(struct mtk_apu_pwr *apu)
 	for (i = 0; i < APU_CNT_IRQS; i++) {
 		c = &apu->cnt_irq[i];
 		if (c->irq <= 0) {
-			dev_dbg(apu->dev, "stage r: %s interrupt: not counted, not in the device tree\n",
+			dev_dbg(apu->dev, "RISC-V boot: %s interrupt: not counted, not in the device tree\n",
 				c->name);
 			continue;
 		}
@@ -2550,12 +2550,12 @@ static void mtk_apu_cnt_irq_summary(struct mtk_apu_pwr *apu)
 		/* pairs with the handler: first is read after the count */
 		smp_rmb();
 		if (n)
-			dev_dbg(apu->dev, "stage r: %s interrupt (SPI %lu): count %u, first at %lld us from op 11, line disabled\n",
+			dev_dbg(apu->dev, "RISC-V boot: %s interrupt (SPI %lu): count %u, first at %lld us from op 11, line disabled\n",
 				c->name, c->spi, n,
 				ktime_us_delta(READ_ONCE(c->first),
 						apu->rv_t_start));
 		else
-			dev_dbg(apu->dev, "stage r: %s interrupt (SPI %lu): count 0\n",
+			dev_dbg(apu->dev, "RISC-V boot: %s interrupt (SPI %lu): count 0\n",
 				c->name, c->spi);
 	}
 }
@@ -2582,15 +2582,15 @@ static void mtk_apu_rv_mbox_spare(struct mtk_apu_pwr *apu)
 
 	for (i = 0; i < ARRAY_SIZE(spare); i++) {
 		writel(spare[i].val, apu->mbox + spare[i].reg);
-		dev_dbg(apu->dev, "stage r: MBOX %s (0x%03x) <- 0x%08x, reads 0x%08x\n",
+		dev_dbg(apu->dev, "RISC-V boot: MBOX %s (0x%03x) <- 0x%08x, reads 0x%08x\n",
 			spare[i].name, spare[i].reg, spare[i].val,
 			readl(apu->mbox + spare[i].reg));
 	}
 }
 
 /*
- * Stage r, after stage a read the power-ready at 1, following a successful
- * stage w in this boot. rv_lock is held over the mailbox set-up and the
+ * The RISC-V boot, after the status check read the power-ready at 1, following
+ * a successful power-on. rv_lock is held over the mailbox set-up and the
  * boot calls, and released while INIT is awaited.
  */
 static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
@@ -2607,8 +2607,8 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 	/* the RISC-V core and the M4U may keep the addresses: never unload */
 	__module_get(THIS_MODULE);
 
-	dev_dbg(apu->dev, "stage r: firmware carveout %pR\n", &apu->rv_fw);
-	dev_dbg(apu->dev, "stage r: m4u=%s\n", mtk_apu_m4u_mode_name[mode]);
+	dev_dbg(apu->dev, "RISC-V boot: firmware carveout %pR\n", &apu->rv_fw);
+	dev_dbg(apu->dev, "RISC-V boot: m4u=%s\n", mtk_apu_m4u_mode_name[mode]);
 
 	if (mtk_apu_rv_alloc(apu) || mtk_apu_m4u_alloc(apu) ||
 	    mtk_apu_rv_log_alloc(apu))
@@ -2638,25 +2638,25 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 
 	writel(lower_32_bits(apu->rv_cfg_da),
 	       apu->mbox + APU_MBOX_HOST_CONFIG_ADDR);
-	dev_dbg(apu->dev, "stage r: MBOX_HOST_CONFIG_ADDR (0x%03x) <- 0x%08x\n",
+	dev_dbg(apu->dev, "RISC-V boot: MBOX_HOST_CONFIG_ADDR (0x%03x) <- 0x%08x\n",
 		APU_MBOX_HOST_CONFIG_ADDR, lower_32_bits(apu->rv_cfg_da));
 
 	writel(APU_MBOX_INBOX_IRQ_MASK_VAL,
 	       apu->mbox + APU_MBOX_INBOX_IRQ_MASK);
-	dev_dbg(apu->dev, "stage r: INBOX_IRQ_MASK (0x%03x) <- 0x%08x\n",
+	dev_dbg(apu->dev, "RISC-V boot: INBOX_IRQ_MASK (0x%03x) <- 0x%08x\n",
 		APU_MBOX_INBOX_IRQ_MASK, APU_MBOX_INBOX_IRQ_MASK_VAL);
 
 	val = readl(apu->mbox + APU_MBOX_OUTBOX_IRQ);
-	dev_dbg(apu->dev, "stage r: OUTBOX_IRQ (0x%03x) = 0x%08x\n",
+	dev_dbg(apu->dev, "RISC-V boot: OUTBOX_IRQ (0x%03x) = 0x%08x\n",
 		APU_MBOX_OUTBOX_IRQ, val);
 	writel(val, apu->mbox + APU_MBOX_OUTBOX_IRQ);
-	dev_dbg(apu->dev, "stage r: OUTBOX_IRQ (0x%03x) <- 0x%08x (acknowledge)\n",
+	dev_dbg(apu->dev, "RISC-V boot: OUTBOX_IRQ (0x%03x) <- 0x%08x (acknowledge)\n",
 		APU_MBOX_OUTBOX_IRQ, val);
 
 	apu->rv_state = APU_RV_BOOTING;
 	apu->rv_irq_on = true;
 	enable_irq(apu->rv_irq);
-	dev_dbg(apu->dev, "stage r: mbox0 IRQ %d enabled\n", apu->rv_irq);
+	dev_dbg(apu->dev, "RISC-V boot: mbox0 IRQ %d enabled\n", apu->rv_irq);
 
 	apu->rv_booted = true;
 	for (i = 0; i < ARRAY_SIZE(mtk_apu_pwr_rv_boot_ops); i++) {
@@ -2674,7 +2674,7 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 		a0 = mtk_apu_pwr_sip(op->op, 0);
 		if (op->op == APUSYS_OP_RV_START_MP)
 			apu->rv_t_start = ktime_get();
-		dev_dbg(apu->dev, "stage r: SMC 0x51e (%lu, 0) %s returned %ld\n",
+		dev_dbg(apu->dev, "RISC-V boot: SMC 0x51e (%lu, 0) %s returned %ld\n",
 			op->op, op->name, a0);
 		if (a0 < 0) {
 			stop = op->name;
@@ -2683,7 +2683,7 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 		}
 	}
 
-	dev_dbg(apu->dev, "stage r: waiting up to %u s for the INIT IPI, M4U fault registers read every %u ms\n",
+	dev_dbg(apu->dev, "RISC-V boot: waiting up to %u s for the INIT IPI, M4U fault registers read every %u ms\n",
 		APU_RV_INIT_TIMEOUT_MS / 1000, APU_M4U_FAULT_POLL_MS);
 	mutex_unlock(&apu->rv_lock);
 
@@ -2693,17 +2693,17 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 	mtk_apu_m4u_summary(apu);
 	switch (apu->rv_state) {
 	case APU_RV_BOOTING:
-		dev_warn_ratelimited(apu->dev, "stage r: no INIT IPI within %u s of op 11\n",
+		dev_warn_ratelimited(apu->dev, "RISC-V boot: no INIT IPI within %u s of op 11\n",
 				     APU_RV_INIT_TIMEOUT_MS / 1000);
 		val = mtk_apu_pwr_rd(apu, APU_RPC_INTF_PWR_RDY, "PWR_RDY", -1);
 		if (val & APU_RPC_PWR_RDY) {
-			dev_dbg(apu->dev, "stage r: INBOX_IRQ (0x%03x) = 0x%08x\n",
+			dev_dbg(apu->dev, "RISC-V boot: INBOX_IRQ (0x%03x) = 0x%08x\n",
 				APU_MBOX_INBOX_IRQ,
 				readl(apu->mbox + APU_MBOX_INBOX_IRQ));
-			dev_dbg(apu->dev, "stage r: OUTBOX_IRQ (0x%03x) = 0x%08x\n",
+			dev_dbg(apu->dev, "RISC-V boot: OUTBOX_IRQ (0x%03x) = 0x%08x\n",
 				APU_MBOX_OUTBOX_IRQ,
 				readl(apu->mbox + APU_MBOX_OUTBOX_IRQ));
-			dev_dbg(apu->dev, "stage r: RV_PWR_STA_FLG (0x%03x) = 0x%08x\n",
+			dev_dbg(apu->dev, "RISC-V boot: RV_PWR_STA_FLG (0x%03x) = 0x%08x\n",
 				APU_MBOX_RV_PWR_STA_FLG,
 				readl(apu->mbox + APU_MBOX_RV_PWR_STA_FLG));
 		}
@@ -2719,13 +2719,13 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 			why = "m4u=empty: diagnosis done";
 			break;
 		}
-		dev_dbg(apu->dev, "stage r: RISC-V %s; deep idle is answered when the firmware asks, the final counts are logged at the end of the window (deep idle done, or %u s after INIT)\n",
+		dev_dbg(apu->dev, "RISC-V boot: RISC-V %s; deep idle is answered when the firmware asks, the final counts are logged at the end of the window (deep idle done, or %u s after INIT)\n",
 			mtk_apu_pwr_rv_state_name[apu->rv_state],
 			APU_RV_DEEP_IDLE_TIMEOUT_MS / 1000);
 		break;
 	}
 
-	dev_dbg(apu->dev, "stage r: INIT wait over: read the BL31 log now, /sys/kernel/debug/mtk-atf-log and /sys/kernel/debug/mtk-atf-log-runtime\n");
+	dev_dbg(apu->dev, "RISC-V boot: INIT wait over: read the BL31 log now, /sys/kernel/debug/mtk-atf-log and /sys/kernel/debug/mtk-atf-log-runtime\n");
 	if (why)
 		mtk_apu_rv_stop(apu, why);
 out:
@@ -2767,12 +2767,12 @@ static int mtk_apu_pwr_run(struct mtk_apu_pwr *apu, enum apu_stage stage)
 		stop = mtk_apu_pwr_stage_b(apu);
 	} else if (stage == APU_STAGE_W) {
 		if (apu->val[V_RDY_BEFORE] & APU_RPC_PWR_RDY) {
-			dev_dbg(apu->dev, "stage w refused: PWR_RDY bit 0 = 1; w needs a fresh RPC, not woken in this boot\n");
+			dev_dbg(apu->dev, "power-on refused: PWR_RDY bit 0 = 1; it needs a fresh RPC, not woken in this boot\n");
 			apu->last_stop = "refused, PWR_RDY bit 0 = 1";
 			return -EPERM;
 		}
 		if (apu->wake_sent) {
-			dev_dbg(apu->dev, "stage w refused: a wake was already sent in this boot; w needs a fresh RPC\n");
+			dev_dbg(apu->dev, "power-on refused: a wake was already sent in this boot; it needs a fresh RPC\n");
 			apu->last_stop = "refused, a wake was already sent";
 			return -EPERM;
 		}
@@ -2781,7 +2781,7 @@ static int mtk_apu_pwr_run(struct mtk_apu_pwr *apu, enum apu_stage stage)
 			apu->w_ok = true;
 	} else if (stage == APU_STAGE_R) {
 		if (!(apu->val[V_RDY_BEFORE] & APU_RPC_PWR_RDY)) {
-			dev_dbg(apu->dev, "stage r refused: PWR_RDY bit 0 = 0, the APU is asleep\n");
+			dev_dbg(apu->dev, "RISC-V boot refused: PWR_RDY bit 0 = 0, the APU is asleep\n");
 			apu->last_stop = "refused, PWR_RDY bit 0 = 0";
 			return -EPERM;
 		}
@@ -2842,14 +2842,14 @@ static const enum apu_stage mtk_apu_pwr_stage_of_arg[] = {
 static_assert(ARRAY_SIZE(mtk_apu_pwr_stage_args) ==
 	      ARRAY_SIZE(mtk_apu_pwr_stage_of_arg));
 
-/* what stage r needs from the device tree and the boot loader */
+/* what the RISC-V boot needs from the device tree and the boot loader */
 static int mtk_apu_pwr_r_resources(struct mtk_apu_pwr *apu)
 {
 	struct device *dev = apu->dev;
 
 	if (!apu->mbox || !apu->m4u || apu->rv_irq <= 0 ||
 	    !apu->rv_pool || !apu->rv_have_log) {
-		dev_dbg(dev, "stage r refused: the device tree gives no%s%s%s%s%s\n",
+		dev_dbg(dev, "RISC-V boot refused: the device tree gives no%s%s%s%s%s\n",
 			apu->mbox ? "" : " mailbox,",
 			apu->m4u ? "" : " M4U normal bank,",
 			apu->rv_irq > 0 ? "" : " mbox0 interrupt,",
@@ -2858,7 +2858,7 @@ static int mtk_apu_pwr_r_resources(struct mtk_apu_pwr *apu)
 		return -ENODEV;
 	}
 	if (!apu->rv_have_fw) {
-		dev_dbg(dev, "stage r refused: no %s carveout, the boot loader has not preloaded the RISC-V firmware\n",
+		dev_dbg(dev, "RISC-V boot refused: no %s carveout, the boot loader has not preloaded the RISC-V firmware\n",
 			APU_RV_FW_COMPATIBLE);
 		return -ENODEV;
 	}
@@ -2874,32 +2874,32 @@ static int mtk_apu_pwr_refuse(struct mtk_apu_pwr *apu, enum apu_stage stage,
 	int ret;
 
 	if (stage == APU_STAGE_W && apu->w_used) {
-		dev_dbg(dev, "stage w refused: w runs once per boot and has already run\n");
+		dev_dbg(dev, "power-on refused: it runs once per boot and has already run\n");
 		return -EPERM;
 	}
 
 	if ((stage == APU_STAGE_B || stage == APU_STAGE_W) && apu->r_used) {
-		dev_dbg(dev, "stage %s refused: stage r has started, the RISC-V firmware owns the APU power\n",
+		dev_dbg(dev, "stage %s refused: the RISC-V boot has started, the RISC-V firmware owns the APU power\n",
 			arg);
 		return -EPERM;
 	}
 
 	if (stage == APU_STAGE_R) {
 		if (apu->r_used) {
-			dev_dbg(dev, "stage r refused: r runs once per boot and has already run\n");
+			dev_dbg(dev, "RISC-V boot refused: it runs once per boot and has already run\n");
 			return -EPERM;
 		}
 		ret = mtk_apu_pwr_r_resources(apu);
 		if (ret)
 			return ret;
 		if (!apu->w_ok) {
-			dev_dbg(dev, "stage r refused: needs a successful stage w in this boot (CG_EN right after a fresh wake)\n");
+			dev_dbg(dev, "RISC-V boot refused: needs a successful power-on in this boot (CG_EN right after a fresh wake)\n");
 			return -EPERM;
 		}
 	}
 
 	if (stage != APU_STAGE_A && apu->locked) {
-		dev_dbg(dev, "stage %s refused: stage %c stopped on a failure, run stage a first\n",
+		dev_dbg(dev, "stage %s refused: stage %c stopped on a failure, run the status check (a) first\n",
 			arg, mtk_apu_pwr_stage_name[apu->last]);
 		return -EPERM;
 	}
@@ -2937,7 +2937,7 @@ static ssize_t stage_store(struct device *dev, struct device_attribute *attr,
 	}
 
 	if (stage != APU_STAGE_A && apu->auto_started) {
-		dev_dbg(dev, "stage %s refused: the automatic run (autostart) has run stage w in this boot\n",
+		dev_dbg(dev, "stage %s refused: the automatic run (autostart) has powered the APU on in this boot\n",
 			arg);
 		ret = -EPERM;
 	} else {
@@ -2975,7 +2975,7 @@ static void mtk_apu_auto_work(struct work_struct *work)
 			return;
 		}
 		apu->auto_due = true;
-		dev_dbg(dev, "autostart: boot complete, stages w and r in %u s\n",
+		dev_dbg(dev, "autostart: boot complete, power-on and RISC-V boot in %u s\n",
 			autostart_delay);
 		queue_delayed_work(system_freezable_wq, &apu->auto_work,
 				   (unsigned long)autostart_delay * HZ);
@@ -3010,7 +3010,7 @@ static void mtk_apu_auto_work(struct work_struct *work)
 	WRITE_ONCE(apu->auto_active, true);
 	__pm_stay_awake(apu->auto_ws);
 	mutex_unlock(&apu->rv_lock);
-	dev_dbg(dev, "autostart: stages w and r; system sleep held off until the deep idle is done or the run stops\n");
+	dev_dbg(dev, "autostart: power-on and RISC-V boot; system sleep held off until the deep idle is done or the run stops\n");
 
 	ret = mtk_apu_pwr_run(apu, APU_STAGE_W);
 	if (!ret) {
@@ -3061,7 +3061,7 @@ static ssize_t m4u_show(struct device *dev, struct device_attribute *attr,
 			  mtk_apu_m4u_mode_name[READ_ONCE(apu->m4u_mode)]);
 }
 
-/* read by stage r when it starts; r runs once per boot */
+/* read when the RISC-V boot starts, once per boot */
 static ssize_t m4u_store(struct device *dev, struct device_attribute *attr,
 			 const char *buf, size_t count)
 {
@@ -3076,7 +3076,7 @@ static ssize_t m4u_store(struct device *dev, struct device_attribute *attr,
 		return -EBUSY;
 	WRITE_ONCE(apu->m4u_mode, ret);
 	dev_dbg(dev, "m4u=%s%s\n", mtk_apu_m4u_mode_name[ret],
-		apu->r_used ? " (stage r has already run in this boot)" : "");
+		apu->r_used ? " (the RISC-V core was already started in this boot)" : "");
 	mutex_unlock(&apu->lock);
 
 	return count;
@@ -3139,7 +3139,7 @@ static int mtk_apu_auto_probe(struct mtk_apu_pwr *apu)
 		return ret;
 	queue_delayed_work(system_freezable_wq, &apu->auto_work, 0);
 
-	dev_dbg(dev, "APU not touched yet; autostart: stages w and r %u s after the boot has completed\n",
+	dev_dbg(dev, "APU not touched yet; autostart: power-on and RISC-V boot %u s after the boot has completed\n",
 		autostart_delay);
 
 	return 0;
@@ -3171,7 +3171,7 @@ static int mtk_apu_cnt_irq_probe(struct platform_device *pdev,
 			return irq;
 		if (irq <= 0) {
 			if (irq != -ENXIO)
-				dev_dbg(dev, "stage r: %s interrupt not counted: %d\n",
+				dev_dbg(dev, "RISC-V boot: %s interrupt not counted: %d\n",
 					c->name, irq);
 			continue;
 		}
@@ -3194,7 +3194,7 @@ static int mtk_apu_cnt_irq_probe(struct platform_device *pdev,
 					       mtk_apu_cnt_irq_handler,
 					       IRQF_NO_AUTOEN, label, c);
 		if (ret) {
-			dev_dbg(dev, "stage r: %s interrupt (SPI %lu, IRQ %d) not requested: %d\n",
+			dev_dbg(dev, "RISC-V boot: %s interrupt (SPI %lu, IRQ %d) not requested: %d\n",
 				c->name, c->spi, irq, ret);
 			continue;
 		}
@@ -3206,7 +3206,7 @@ static int mtk_apu_cnt_irq_probe(struct platform_device *pdev,
 }
 
 /*
- * The stage r resources, all optional: the mailbox mapping, the mbox0
+ * The resources of the RISC-V boot, all optional: the mailbox mapping, the mbox0
  * interrupt and the counted lines (requested disabled), the buffer pool
  * and the firmware carveout. Nothing here accesses the APU.
  */
@@ -3273,7 +3273,7 @@ static int mtk_apu_rv_probe(struct platform_device *pdev,
 		return ret;
 	}
 
-	/* the log buffer region: only looked up here, mapped by stage r */
+	/* the log buffer region: only looked up here, mapped by the RISC-V boot */
 	apu->rv_have_log =
 		!of_reserved_mem_region_to_resource(dev->of_node, 1,
 						    &apu->rv_log_res);
@@ -3285,13 +3285,13 @@ static int mtk_apu_rv_probe(struct platform_device *pdev,
 		of_node_put(np);
 	}
 
-	dev_dbg(dev, "stage r: mailbox %s, M4U normal bank %s, mbox0 IRQ %d, buffer pool %s, log buffer region %s, firmware carveout %s\n",
+	dev_dbg(dev, "RISC-V boot: mailbox %s, M4U normal bank %s, mbox0 IRQ %d, buffer pool %s, log buffer region %s, firmware carveout %s\n",
 		apu->mbox ? "mapped" : "not described",
 		apu->m4u ? "mapped" : "not described", apu->rv_irq,
 		apu->rv_pool ? "attached" : "not described",
 		apu->rv_have_log ? "found" : "not described",
 		apu->rv_have_fw ? "found" : "not found");
-	dev_dbg(dev, "stage r: %d of %zu counted interrupts requested\n",
+	dev_dbg(dev, "RISC-V boot: %d of %zu counted interrupts requested\n",
 		ncnt, APU_CNT_IRQS);
 
 	return 0;
