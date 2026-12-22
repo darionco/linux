@@ -130,6 +130,12 @@ enum tcpm_transmit_type {
  *		swap following Discover Identity on SOP' occurs.
  *		Return true when the TCPM is allowed to request a Vconn swap
  *		after Discovery Identity on SOP.
+ * @static_rd:
+ *		Optional; set when Rd stays on both CC pins across a port reset.
+ *		The CC state of a source that is already attached then does not
+ *		change, so no CC event follows the reset, and the tcpm core
+ *		samples VBUS and CC itself. Only used for ports that are always
+ *		a sink and have no PD support.
  */
 struct tcpc_dev {
 	struct fwnode_handle *fwnode;
@@ -170,6 +176,7 @@ struct tcpc_dev {
 	void (*check_contaminant)(struct tcpc_dev *dev);
 	bool (*cable_comm_capable)(struct tcpc_dev *dev);
 	bool (*attempt_vconn_swap_discovery)(struct tcpc_dev *dev);
+	bool static_rd;
 };
 
 struct tcpm_port;

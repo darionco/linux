@@ -4925,6 +4925,13 @@ static void tcpm_partner_source_caps_reset(struct tcpm_port *port)
 	port->spr_avs_data.active = false;
 }
 
+/* A sink without PD whose controller keeps Rd applied all the time. */
+static bool tcpm_port_is_static_sink(struct tcpm_port *port)
+{
+	return port->tcpc->static_rd && port->port_type == TYPEC_PORT_SNK &&
+	       !port->pd_supported;
+}
+
 static void tcpm_reset_port(struct tcpm_port *port)
 {
 	tcpm_enable_auto_vbus_discharge(port, false);
@@ -5467,8 +5474,13 @@ static void run_state_machine(struct tcpm_port *port)
 			break;
 		}
 		tcpm_set_cc(port, TYPEC_CC_RD);
-		if (port->port_type == TYPEC_PORT_DRP)
+		if (port->port_type == TYPEC_PORT_DRP) {
 			tcpm_set_state(port, SRC_UNATTACHED, PD_T_DRP_SRC);
+		} else if (tcpm_port_is_static_sink(port)) {
+			/* Rp that was there before the reset raises no event. */
+			tcpm_vbus_change(port);
+			tcpm_cc_change(port);
+		}
 		break;
 	case SNK_ATTACH_WAIT:
 		if (tcpm_port_is_debug_sink(port))
