@@ -69,18 +69,18 @@ static int ff_spi_transfer(uint8_t *tx_buf, uint8_t *rx_buf, uint32_t len)
 {
 	int ret = 0;
 
-	FF_LOGV("'%s' enter.", __func__);
 	if ((!tx_buf) || (!rx_buf) || (!len)) {
-		FF_LOGE("tx_buf/rx_buf/len(%d) is null", len);
+		dev_err(&ff_ctx->pdev->dev, "tx_buf/rx_buf/len(%d) is null\n",
+			len);
 		return -EINVAL;
 	}
 
 	ret = tee_spi_transfer(&ff_mt_chip_conf, sizeof(struct mt_chip_conf),
 			       tx_buf, rx_buf, len);
 	if (ret) {
-		FF_LOGE("tee_spi_transfer fail, ret=%d", ret);
+		dev_err(&ff_ctx->pdev->dev, "tee_spi_transfer fail, ret=%d\n",
+			ret);
 	}
-	FF_LOGV("'%s' leave.", __func__);
 	return ret;
 }
 static uint16_t ff_crc_calc(uint8_t *buf, uint32_t len)
@@ -114,7 +114,6 @@ static int ff_sfr_write(uint8_t addr, uint8_t value)
 	uint8_t rxbuf[FF_SPI_BUF_SIZE] = { 0 };
 	uint32_t txlen = 0;
 
-	FF_LOGD("'%s' enter.", __func__);
 	memset(txbuf, 0, FF_SPI_BUF_SIZE);
 	memset(rxbuf, 0, FF_SPI_BUF_SIZE);
 	txbuf[txlen++] = (uint8_t)(FF_CMD_SFR_WRITE);
@@ -123,9 +122,7 @@ static int ff_sfr_write(uint8_t addr, uint8_t value)
 	txbuf[txlen++] = value;
 	ret = ff_spi_transfer(txbuf, rxbuf, txlen);
 	if (ret < 0) {
-		FF_LOGD("ff_sfr_write fail,addr=0x%x,ret=%d", addr, ret);
 	}
-	FF_LOGD("'%s' leave.", __func__);
 	return ret;
 }
 
@@ -136,7 +133,6 @@ static int ff_sfr_read(uint8_t addr, uint8_t *value)
 	uint8_t rxbuf[FF_SPI_BUF_SIZE] = { 0 };
 	uint32_t txlen = 0;
 
-	FF_LOGD("'%s' enter.", __func__);
 	memset(txbuf, 0, FF_SPI_BUF_SIZE);
 	memset(rxbuf, 0, FF_SPI_BUF_SIZE);
 	txbuf[txlen++] = (uint8_t)(FF_CMD_SFR_READ);
@@ -146,11 +142,9 @@ static int ff_sfr_read(uint8_t addr, uint8_t *value)
 	txbuf[txlen++] = 0;
 	ret = ff_spi_transfer(txbuf, rxbuf, txlen);
 	if (ret < 0) {
-		FF_LOGD("ff_sfr_read fail,addr=0x%x,ret=%d", addr, ret);
 	} else {
 		*value = rxbuf[txlen - 1];
 	}
-	FF_LOGD("'%s' leave.", __func__);
 	return ret;
 }
 
@@ -163,7 +157,6 @@ static int ff_sram_write(uint16_t addr, uint16_t value)
 	uint16_t sram_addr = (addr | 0x8000);
 	uint16_t sram_len = 0x0000;
 
-	FF_LOGD("'%s' enter.", __func__);
 	memset(txbuf, 0, FF_SPI_BUF_SIZE);
 	memset(rxbuf, 0, FF_SPI_BUF_SIZE);
 	txbuf[txlen++] = (uint8_t)(FF_CMD_SRAM_WRITE);
@@ -176,9 +169,7 @@ static int ff_sram_write(uint16_t addr, uint16_t value)
 	txbuf[txlen++] = (uint8_t)(value & 0x00FF);
 	ret = ff_spi_transfer(txbuf, rxbuf, txlen);
 	if (ret < 0) {
-		FF_LOGD("ff_sram_write fail,addr=0x%x,ret=%d", addr, ret);
 	}
-	FF_LOGD("'%s' leave.", __func__);
 	return ret;
 }
 
@@ -193,7 +184,6 @@ static int ff_sram_read(uint16_t addr, uint16_t *value)
 	uint16_t sram_addr = (addr | 0x8000);
 	uint16_t sram_len = (FF_SRAM_CRC_EN) ? 0x0001 : 0x0000;
 
-	FF_LOGD("'%s' enter.", __func__);
 	memset(txbuf, 0, FF_SPI_BUF_SIZE);
 	memset(rxbuf, 0, FF_SPI_BUF_SIZE);
 	txbuf[txlen++] = (uint8_t)(FF_CMD_SRAM_READ);
@@ -208,8 +198,6 @@ static int ff_sram_read(uint16_t addr, uint16_t *value)
 	for (i = 0; i < SPI_RETRY_NUMBER; i++) {
 		ret = ff_spi_transfer(txbuf, rxbuf, txlen);
 		if (ret < 0) {
-			FF_LOGD("ff_sram_read fail,addr=0x%x,ret=%d", addr,
-				ret);
 		} else {
 			if (FF_SRAM_CRC_EN) {
 				uint16_t crc16_calc =
@@ -218,8 +206,6 @@ static int ff_sram_read(uint16_t addr, uint16_t *value)
 					(rxbuf[dp + 2] << 8) + rxbuf[dp + 3];
 				if ((crc16_read) &&
 				    (crc16_read != crc16_calc)) {
-					FF_LOGD("crc mismatch at addr:0x%x, readout:0x%x != 0x%x",
-						addr, crc16_read, crc16_calc);
 					ret = -EIO;
 					continue;
 				}
@@ -228,7 +214,6 @@ static int ff_sram_read(uint16_t addr, uint16_t *value)
 			break;
 		}
 	}
-	FF_LOGD("'%s' leave.", __func__);
 	return ret;
 }
 
@@ -240,11 +225,9 @@ static int ff_chip_probe_id(void)
 	uint16_t chip_id = 0xFFFF;
 	uint8_t val = 0xFF;
 
-	FF_LOGD("'%s' enter.", __func__);
 	for (read_id_retries = 0; read_id_retries < 3; read_id_retries++) {
 		ret = fts_power_sequence(1);
 		if (ret < 0) {
-			FF_LOGD("power on fail");
 			break;
 		}
 
@@ -255,16 +238,12 @@ static int ff_chip_probe_id(void)
 			msleep(1);
 			ff_sfr_read(0xFE, &val);
 			if (0x7F != val) {
-				FF_LOGD("set io voltage abnormal,read:%d,retry:%d",
-					val, i);
 				continue;
 			}
-			FF_LOGD("set io voltage pass");
 			break;
 		}
 
 		if (i >= 5) {
-			FF_LOGD("set io voltage fail");
 			ret = -EIO;
 			break;
 		}
@@ -275,16 +254,12 @@ static int ff_chip_probe_id(void)
 			msleep(4);
 			ff_sfr_read(0xC6, &val);
 			if (0x01 != val) {
-				FF_LOGD("set spi mode abnormal,read:%d,retry:%d",
-					val, i);
 				continue;
 			}
-			FF_LOGD("set spi mode pass");
 			break;
 		}
 
 		if (i >= 3) {
-			FF_LOGD("set spi mode fail");
 			ret = -EIO;
 			break;
 		}
@@ -294,24 +269,18 @@ static int ff_chip_probe_id(void)
 
 		/*read id*/
 		ff_sram_read((0x3500 / 2 + 0x0B), &chip_id);
-		FF_LOGD("read chip id:0x%x", chip_id);
 		if ((chip_id & 0xFF00) == 0x9300) {
-			FF_LOGD("probe id(0x%x) pass", chip_id);
 			if (g_ff_ctx)
 				g_ff_ctx->chip_id = chip_id;
 			ret = 0;
 			break;
 		} else {
-			FF_LOGD("probe id fail,read:0x%x,retry=%d", chip_id,
-				read_id_retries);
 			ret = fts_power_sequence(0);
 			if (ret < 0) {
-				FF_LOGD("power off fail");
 				break;
 			}
 		}
 	}
-	FF_LOGD("'%s' leave.", __func__);
 	return ret;
 }
 
@@ -319,22 +288,21 @@ int ff_probe_id(void)
 {
 	int ret = 0;
 
-	FF_LOGI("'%s' enter.", __func__);
 	ret = ff_init_driver();
 	if (ret < 0) {
-		FF_LOGE("ff_init_driver fail, ret=%d", ret);
+		dev_err(&ff_ctx->pdev->dev, "ff_init_driver fail, ret=%d\n",
+			ret);
 		goto err_init_driver;
 	}
-	FF_LOGI("ff_init_driver___end");
 	ret = ff_chip_probe_id();
 	if (ret < 0) {
-		FF_LOGE("probe chip id fail, ret=%d", ret);
+		dev_err(&ff_ctx->pdev->dev, "probe chip id fail, ret=%d\n",
+			ret);
 		goto err_init_driver;
 	}
 
 	ret = 0;
 err_init_driver:
 	ff_free_driver();
-	FF_LOGI("'%s' leave.", __func__);
 	return ret;
 }
