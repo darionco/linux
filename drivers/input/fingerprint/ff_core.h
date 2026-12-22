@@ -1,115 +1,40 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
- *
- * FocalTech TouchScreen driver.
+ * FocalTech fingerprint reader control
  *
  * Copyright (c) 2012-2020, Focaltech Ltd. All rights reserved.
- *
- * This software is licensed under the terms of the GNU General Public
- * License version 2, as published by the Free Software Foundation, and
- * may be copied, distributed, and modified under those terms.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
  */
 
 #ifndef __FF_CORE_H__
 #define __FF_CORE_H__
 
-/*****************************************************************************
-* Included header files
-*****************************************************************************/
 #include <linux/ioctl.h>
-#include <linux/cdev.h>
-#include <linux/gpio.h>
-#include <linux/wait.h>
-#include <linux/delay.h>
+#include <linux/types.h>
 
-/*****************************************************************************
-* Private constant and macro definitions using #define
-*****************************************************************************/
 /* Max driver version buffer length. */
 #define FF_DRV_VERSION_LEN 32
 
-/*****************************************************************************
-* Private enumerations, structures and unions using typedef
-*****************************************************************************/
-typedef enum {
+enum ff_poll_event {
 	FF_POLLEVT_NONE = 0,
-	FF_POLLEVT_INTERRUPT = (1 << 0),
-	FF_POLLEVT_SCREEN_ON = (1 << 1),
-	FF_POLLEVT_SCREEN_OFF = (1 << 2),
-} ff_poll_event_t;
+	FF_POLLEVT_INTERRUPT = BIT(0),
+};
 
-typedef enum {
-	FF_EVENT_NONE = 0,
-	FF_EVENT_FASYNC = 1,
+enum ff_event_type {
 	FF_EVENT_NETLINK = 2,
 	FF_EVENT_POLL = 3,
-} ff_event_t;
+};
 
-typedef struct {
-	uint16_t ver;
-	uint16_t reserved1;
-	uint32_t fbs_power_const : 1;
-	uint32_t fbs_wakelock : 1;
-	uint32_t fbs_screen_onoff : 1;
-	uint32_t fbs_pollevt : 1;
-	uint32_t fbs_reset_hl : 1;
-	uint32_t fbs_spiclk : 1;
-	uint32_t fbs_spiclk_hz : 1;
-	uint32_t fbs_unused : 25;
-	uint32_t reserved2[32];
-} ff_feature_t;
+struct ff_feature {
+	u16 ver;
+	u16 reserved1;
+	u32 flags;
+	u32 reserved2[32];
+};
 
-/*
- * Focaltech fingerprint main structure
- */
-typedef struct {
-	struct cdev ff_cdev;
-	struct class *ff_class;
-	struct platform_device *pdev;
-	struct device *fp_dev;
-	struct work_struct event_work;
-	wait_queue_head_t wait_queue_head;
-
-	struct wakeup_source *p_ws;
-	struct wakeup_source *p_ws_ctl;
-
-	struct regulator *ff_vdd;
-	struct pinctrl *pinctrl;
-	struct pinctrl_state *pins_reset_low;
-	struct pinctrl_state *pins_reset_high;
-	struct pinctrl_state *pins_irq_as_int;
-	struct pinctrl_state *pins_power_low;
-	struct pinctrl_state *pins_power_high;
-	struct pinctrl_state *pins_spi_mode;
-
-	ff_event_t event_type;
-	ff_poll_event_t poll_event;
-	ff_feature_t feature;
-	uint16_t chip_id;
-	int probe_id_ret;
-	int irq_num;
-	int irq_gpio;
-	int reset_gpio;
-	int vdd_gpio;
-	bool b_use_regulator;
-	bool b_use_pinctrl;
-	bool b_irq_enabled;
-	bool b_driver_inited;
-	bool b_ff_probe;
-	bool b_screen_onoff_event;
-	bool b_power_always_on;
-	bool b_power_on;
-	bool b_read_chipid;
-	bool b_ree;
-	bool b_spiclk;
-	bool b_spiclk_enabled;
-
-} ff_context_t;
+/* Flags in struct ff_feature; the vendor's names for them */
+#define FF_FEATURE_WAKELOCK BIT(1)
+#define FF_FEATURE_POLLEVT BIT(3)
+#define FF_FEATURE_RESET_HL BIT(4)
 
 /***
  * ioctl magic codes
@@ -122,6 +47,7 @@ typedef struct {
 
 /* HW reset the fingerprint module. */
 #define FF_IOC_RESET_DEVICE _IO(FF_IOC_MAGIC, 0x02)
+/* The level is passed by value. */
 #define FF_IOC_RESET_DEVICE_HL _IOW(FF_IOC_MAGIC, 0x02, uint32_t)
 
 /* Low-level IRQ control. */
@@ -136,7 +62,7 @@ typedef struct {
 #define FF_IOC_ENABLE_POWER _IO(FF_IOC_MAGIC, 0x07)
 #define FF_IOC_DISABLE_POWER _IO(FF_IOC_MAGIC, 0x08)
 
-/* Query the driver version string. */
+/* Query the driver version string, FF_DRV_VERSION_LEN bytes. */
 #define FF_IOC_GET_VERSION _IOR(FF_IOC_MAGIC, 0x0b, const char)
 
 /* Acquire the WakeLock for a while. */
@@ -146,7 +72,7 @@ typedef struct {
 #define FF_IOC_WAKELOCK_RELEASE _IO(FF_IOC_MAGIC, 0x0E)
 
 /*get feature*/
-#define FF_IOC_GET_FEATURE _IOR(FF_IOC_MAGIC, 0x11, ff_feature_t)
+#define FF_IOC_GET_FEATURE _IOR(FF_IOC_MAGIC, 0x11, struct ff_feature)
 
 /* set event type */
 #define FF_IOC_SET_EVENT_TYPE _IOW(FF_IOC_MAGIC, 0x12, int)
@@ -155,14 +81,6 @@ typedef struct {
 /*get event info*/
 #define FF_IOC_GET_EVENT_INFO _IOR(FF_IOC_MAGIC, 0x13, int)
 
-/*****************************************************************************
-* Global variable or extern global variabls/functions
-*****************************************************************************/
-extern ff_context_t *g_ff_ctx;
-
 int ff_chip_read_id(u16 *id);
-int ff_init_driver(void);
-int ff_free_driver(void);
-int fts_power_sequence(bool power_on);
 
 #endif /* __FF_CORE_H__ */

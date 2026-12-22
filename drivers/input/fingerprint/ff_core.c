@@ -1,1079 +1,555 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
+ * FocalTech fingerprint reader control
  *
- * FocalTech FingerPrint driver.
+ * The TEE owns the SPI bus and everything that is read from the sensor. This
+ * driver only switches the sensor's supply and reset line and passes its
+ * interrupt on to user space.
  *
  * Copyright (c) 2017-2022, FocalTech Systems, Ltd., all rights reserved.
- *
- * This software is licensed under the terms of the GNU General Public
- * License version 2, as published by the Free Software Foundation, and
- * may be copied, distributed, and modified under those terms.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
  */
 
-/*****************************************************************************
-* Included header files
-*****************************************************************************/
-#include <linux/module.h>
-#include <linux/of.h>
-#include <linux/of_device.h>
-#include <linux/of_gpio.h>
-#include <linux/of_irq.h>
-#include <linux/printk.h>
-#include <linux/signal.h>
-#include <linux/init.h>
-#include <linux/poll.h>
-#include <linux/bug.h>
-#include <linux/types.h>
-#include <linux/param.h>
-#include <linux/errno.h>
-#include <linux/workqueue.h>
-#include <linux/interrupt.h>
-#include <linux/mm.h>
-#include <linux/fs.h>
-#include <linux/uaccess.h>
-#include <linux/platform_device.h>
-#include <linux/regulator/consumer.h>
+#include <linux/cdev.h>
+#include <linux/cleanup.h>
 #include <linux/delay.h>
-#ifdef CONFIG_COMPAT
-#include <linux/compat.h>
-#endif
+#include <linux/device.h>
+#include <linux/fs.h>
+#include <linux/interrupt.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/pinctrl/consumer.h>
+#include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
+#include <linux/poll.h>
+#include <linux/regulator/consumer.h>
+#include <linux/slab.h>
+#include <linux/sysfs.h>
+#include <linux/tee_fp.h>
+#include <linux/uaccess.h>
+#include <linux/workqueue.h>
 
 #include "ff_core.h"
 
-/*****************************************************************************
-* Private constant and macro definitions using #define
-*****************************************************************************/
-/* Define the driver version string. */
 #define FF_DRV_VERSION "V3.2.0-20230225"
-
-/* Define the driver name. */
 #define FF_DRV_NAME "focaltech_fp"
-#define FF_WAKELOCK_TIMEOUT 2000
+#define FF_WAKELOCK_TIMEOUT_MS 2000
 
-/*power voltage range*/
-#define FF_VTG_MIN_UV 2800000
-#define FF_VTG_MAX_UV 3300000
+#define FF_VDD_UV 3000000
 
-/*****************************************************************************
-* Static variable or functions
-*****************************************************************************/
-/*****************************************************************************
-* Global variable or extern global variabls/functions
-*****************************************************************************/
-ff_context_t *g_ff_ctx;
-/*****************************************************************************
-* Static function prototypes
-*****************************************************************************/
-static int ff_init_pins(ff_context_t *ff_ctx);
-static int ff_init_power(ff_context_t *ff_ctx);
-static int ff_register_irq(ff_context_t *ff_ctx);
-static void ff_unprobe(ff_context_t *ff_ctx);
+#define FF_CHIP_ID 0x9399
 
-/*disable/enable irq*/
-static int ff_set_irq(ff_context_t *ff_ctx, bool enable)
-{
-	if (ff_ctx->irq_num <= 0 || !ff_ctx->b_driver_inited)
-		return -EINVAL;
+struct ff_context {
+	struct device *dev;
+	struct cdev cdev;
+	struct class *class;
+	struct device *fp_dev;
 
-	if (!ff_ctx->b_irq_enabled && enable) {
-		enable_irq(ff_ctx->irq_num);
-		ff_ctx->b_irq_enabled = true;
-	} else if (ff_ctx->b_irq_enabled && !enable) {
-		disable_irq(ff_ctx->irq_num);
-		ff_ctx->b_irq_enabled = false;
-	}
+	/* serializes the ioctls */
+	struct mutex lock;
 
-	return 0;
-}
+	struct regulator *vdd;
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *pins_reset_high;
+	struct pinctrl_state *pins_reset_low;
+	struct pinctrl_state *pins_irq;
+	int irq;
 
-/*reset device*/
-static int ff_set_reset(ff_context_t *ff_ctx, bool high)
-{
-	int ret = 0;
+	/* the sensor is in use, and its interrupt requested */
+	bool claimed;
+	bool irq_enabled;
+	bool power_on;
+	u16 chip_id;
 
-	if (!ff_ctx->b_driver_inited)
-		return -EINVAL;
+	struct work_struct event_work;
+	wait_queue_head_t wait_queue;
+	int event_type;
+	int poll_event;
 
-	if (ff_ctx->b_use_pinctrl && ff_ctx->pinctrl) {
-		if (high && ff_ctx->pins_reset_high)
-			ret = pinctrl_select_state(ff_ctx->pinctrl,
-						   ff_ctx->pins_reset_high);
-		else if (!high && ff_ctx->pins_reset_low)
-			ret = pinctrl_select_state(ff_ctx->pinctrl,
-						   ff_ctx->pins_reset_low);
-	}
-
-	if (!ff_ctx->b_use_pinctrl && gpio_is_valid(ff_ctx->reset_gpio)) {
-		ret = gpio_direction_output(ff_ctx->reset_gpio, high);
-	}
-
-	if (ret < 0)
-		dev_err(&ff_ctx->pdev->dev, "reset device fails\n");
-	return ret;
-}
-
-static int ff_power_on(ff_context_t *ff_ctx, bool on)
-{
-	int ret = 0;
-
-	if (!ff_ctx->b_driver_inited)
-		return -EINVAL;
-
-	if (ff_ctx->b_power_always_on) {
-		return 0;
-	}
-
-	if (ff_ctx->b_power_on ^ on) {
-		if (ff_ctx->b_use_regulator && ff_ctx->ff_vdd) {
-			if (on)
-				ret = regulator_enable(ff_ctx->ff_vdd);
-			else
-				ret = regulator_disable(ff_ctx->ff_vdd);
-		}
-
-		if (!ff_ctx->b_use_regulator) {
-			if (ff_ctx->b_use_pinctrl && ff_ctx->pinctrl) {
-				if (on && ff_ctx->pins_power_high)
-					ret = pinctrl_select_state(
-						ff_ctx->pinctrl,
-						ff_ctx->pins_power_high);
-				else if (!on && ff_ctx->pins_power_low)
-					ret = pinctrl_select_state(
-						ff_ctx->pinctrl,
-						ff_ctx->pins_power_low);
-			}
-
-			if (!ff_ctx->b_use_pinctrl &&
-			    gpio_is_valid(ff_ctx->vdd_gpio)) {
-				ret = gpio_direction_output(ff_ctx->vdd_gpio,
-							    on);
-			}
-		}
-
-		if (ret < 0)
-			dev_err(&ff_ctx->pdev->dev,
-				"set power to %d failed,ret=%d\n", on, ret);
-		else
-			ff_ctx->b_power_on = on;
-	}
-
-	return ret;
-}
-
-static int ff_ctl_init_driver(ff_context_t *ff_ctx)
-{
-	int ret = 0;
-
-	if (ff_ctx->b_driver_inited)
-		return -EINVAL;
-
-	ret = ff_init_pins(ff_ctx);
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev, "init gpio pins fails,ret=%d\n",
-			ret);
-		return ret;
-	}
-
-	ret = ff_init_power(ff_ctx);
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev, "init power fails,ret=%d\n", ret);
-		goto err_init_power;
-	}
-
-	ret = ff_register_irq(ff_ctx);
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev, "register ff irq fails,ret=%d\n",
-			ret);
-		goto err_request_irq;
-	}
-
-	ff_ctx->b_driver_inited = true;
-	return 0;
-
-err_request_irq:
-	if (!ff_ctx->b_power_always_on) {
-		if (ff_ctx->b_use_regulator && ff_ctx->ff_vdd)
-			regulator_put(ff_ctx->ff_vdd);
-		if (!ff_ctx->b_use_regulator && !ff_ctx->b_use_pinctrl) {
-			if (gpio_is_valid(ff_ctx->vdd_gpio))
-				gpio_free(ff_ctx->vdd_gpio);
-		}
-	}
-err_init_power:
-	if (ff_ctx->b_use_pinctrl && ff_ctx->pinctrl) {
-		devm_pinctrl_put(ff_ctx->pinctrl);
-		ff_ctx->pins_irq_as_int = NULL;
-		ff_ctx->pins_reset_low = NULL;
-		ff_ctx->pins_reset_high = NULL;
-		ff_ctx->pins_power_low = NULL;
-		ff_ctx->pins_power_high = NULL;
-	} else if (!ff_ctx->b_use_pinctrl) {
-		if (gpio_is_valid(ff_ctx->irq_gpio))
-			gpio_free(ff_ctx->irq_gpio);
-		if (gpio_is_valid(ff_ctx->reset_gpio))
-			gpio_free(ff_ctx->reset_gpio);
-	}
-
-	return ret;
-}
-
-static int ff_ctl_free_driver(ff_context_t *ff_ctx)
-{
-	int ret = 0;
-
-	if (!ff_ctx->b_driver_inited)
-		return -EINVAL;
-
-	/*free irq*/
-	if (ff_ctx->irq_num > 0) {
-		disable_irq_wake(ff_ctx->irq_num);
-		free_irq(ff_ctx->irq_num, ff_ctx);
-		ff_ctx->irq_num = -1;
-	}
-
-	/*free power pin*/
-	if (!ff_ctx->b_power_always_on) {
-		if (ff_ctx->b_power_on) {
-			ff_set_reset(ff_ctx, 0);
-			msleep(5);
-			ff_power_on(ff_ctx, 0);
-			msleep(10);
-		}
-
-		if (ff_ctx->b_use_regulator && ff_ctx->ff_vdd)
-			regulator_put(ff_ctx->ff_vdd);
-		if (!ff_ctx->b_use_regulator && !ff_ctx->b_use_pinctrl) {
-			if (gpio_is_valid(ff_ctx->vdd_gpio))
-				gpio_free(ff_ctx->vdd_gpio);
-		}
-	}
-
-	/*free rst/int pins*/
-	if (ff_ctx->b_use_pinctrl && ff_ctx->pinctrl) {
-		devm_pinctrl_put(ff_ctx->pinctrl);
-		ff_ctx->pins_irq_as_int = NULL;
-		ff_ctx->pins_reset_low = NULL;
-		ff_ctx->pins_reset_high = NULL;
-		ff_ctx->pins_power_low = NULL;
-		ff_ctx->pins_power_high = NULL;
-	} else if (!ff_ctx->b_use_pinctrl) {
-		if (gpio_is_valid(ff_ctx->irq_gpio))
-			gpio_free(ff_ctx->irq_gpio);
-		if (gpio_is_valid(ff_ctx->reset_gpio))
-			gpio_free(ff_ctx->reset_gpio);
-	}
-
-	ff_ctx->b_driver_inited = false;
-	return ret;
-}
-
-static int ff_ctl_get_version(ff_context_t *ff_ctx, unsigned long arg)
-{
-	char version[FF_DRV_VERSION_LEN] = { 0 };
-
-	strncpy(version, FF_DRV_VERSION, FF_DRV_VERSION_LEN);
-	if (copy_to_user((void *)arg, version, FF_DRV_VERSION_LEN))
-		return -EFAULT;
-
-	return 0;
-}
-
-static int ff_ctl_acquire_wakelock(ff_context_t *ff_ctx, unsigned long arg)
-{
-	u32 wake_lock_ms = 0;
-
-	if (copy_from_user(&wake_lock_ms, (u32 *)arg, sizeof(u32)))
-		return -EFAULT;
-
-	if (wake_lock_ms == 0)
-		__pm_stay_awake(ff_ctx->p_ws_ctl);
-	else
-		__pm_wakeup_event(ff_ctx->p_ws_ctl, wake_lock_ms);
-
-	return 0;
-}
-
-static int ff_ctl_release_wakelock(ff_context_t *ff_ctx)
-{
-	__pm_relax(ff_ctx->p_ws_ctl);
-	return 0;
-}
-
-static long ff_ctl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
-{
-	int ret = 0;
-	ff_context_t *ff_ctx = filp->private_data;
-
-	switch (cmd) {
-	case FF_IOC_GET_EVENT_INFO:
-		ret = __put_user(ff_ctx->poll_event, (int __user *)arg);
-		ff_ctx->poll_event = FF_POLLEVT_NONE;
-		break;
-	case FF_IOC_INIT_DRIVER:
-		if (ff_ctx->b_driver_inited) {
-			ret = ff_ctl_free_driver(ff_ctx);
-			if (ret < 0) {
-				dev_err(&ff_ctx->pdev->dev,
-					"free driver fails\n");
-				return ret;
-			}
-		}
-		ret = ff_ctl_init_driver(ff_ctx);
-		break;
-	case FF_IOC_FREE_DRIVER:
-		if (ff_ctx->b_driver_inited)
-			ret = ff_ctl_free_driver(ff_ctx);
-		break;
-	case FF_IOC_RESET_DEVICE:
-		ret = ff_set_reset(ff_ctx, 0);
-		msleep(10);
-		ret = ff_set_reset(ff_ctx, 1);
-		break;
-	case FF_IOC_RESET_DEVICE_HL:
-		ret = ff_set_reset(ff_ctx, !!arg);
-		break;
-	case FF_IOC_ENABLE_IRQ:
-		ret = ff_set_irq(ff_ctx, 1);
-		break;
-	case FF_IOC_DISABLE_IRQ:
-		ret = ff_set_irq(ff_ctx, 0);
-		break;
-	case FF_IOC_ENABLE_SPI_CLK:
-	case FF_IOC_DISABLE_SPI_CLK:
-		return -EOPNOTSUPP;
-	case FF_IOC_ENABLE_POWER:
-		ret = ff_power_on(ff_ctx, 1);
-		break;
-	case FF_IOC_DISABLE_POWER:
-		ret = ff_power_on(ff_ctx, 0);
-		break;
-	case FF_IOC_GET_VERSION:
-		ret = ff_ctl_get_version(ff_ctx, arg);
-		break;
-	case FF_IOC_WAKELOCK_ACQUIRE:
-		ret = ff_ctl_acquire_wakelock(ff_ctx, arg);
-		break;
-	case FF_IOC_WAKELOCK_RELEASE:
-		ret = ff_ctl_release_wakelock(ff_ctx);
-		break;
-	case FF_IOC_GET_FEATURE:
-		ret = copy_to_user((ff_feature_t __user *)arg, &ff_ctx->feature,
-				   sizeof(ff_feature_t));
-		break;
-	case FF_IOC_GET_EVENT_TYPE:
-		ret = __put_user(ff_ctx->event_type, (int __user *)arg);
-		break;
-	case FF_IOC_SET_EVENT_TYPE:
-		ret = __get_user(ff_ctx->event_type, (int __user *)arg);
-		break;
-	default:
-		ret = (-EINVAL);
-		break;
-	}
-
-	return ret;
-}
-
-static unsigned int ff_ctl_poll(struct file *filp,
-				struct poll_table_struct *wait)
-{
-	unsigned int mask = 0;
-	ff_context_t *ff_ctx = filp->private_data;
-
-	poll_wait(filp, &ff_ctx->wait_queue_head, wait);
-	if (ff_ctx->poll_event != FF_POLLEVT_NONE)
-		mask |= POLLIN | POLLRDNORM;
-	return mask;
-}
-
-static int ff_ctl_open(struct inode *inode, struct file *filp)
-{
-	ff_context_t *ff_ctx =
-		container_of(inode->i_cdev, ff_context_t, ff_cdev);
-	/*Don't allow open device while b_ff_probe is 0*/
-	if (!ff_ctx || !ff_ctx->b_ff_probe) {
-		dev_err(&ff_ctx->pdev->dev, "ff_ctx is null/probe(%d) fails\n",
-			ff_ctx->b_ff_probe);
-		return -EINVAL;
-	}
-	filp->private_data = ff_ctx;
-	return 0;
-}
-
-#ifdef CONFIG_COMPAT
-static long ff_ctl_compat_ioctl(struct file *filp, unsigned int cmd,
-				unsigned long arg)
-{
-	int err = 0;
-
-	err = ff_ctl_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
-
-	return err;
-}
-#endif
-///////////////////////////////////////////////////////////////////////////////
-
-static struct file_operations ff_fops = {
-	.owner = THIS_MODULE,
-	.unlocked_ioctl = ff_ctl_ioctl,
-#ifdef CONFIG_COMPAT
-	.compat_ioctl = ff_ctl_compat_ioctl,
-#endif
-	.poll = ff_ctl_poll,
-	.open = ff_ctl_open,
+	struct wakeup_source *ws;
+	struct wakeup_source *ws_ctl;
 };
 
-int fts_power_sequence(bool power_on)
+/* The numbers and structure sizes that existing clients use */
+static_assert(FF_IOC_RESET_DEVICE_HL == 0x40046602);
+static_assert(FF_IOC_GET_VERSION == 0x8001660b);
+static_assert(FF_IOC_GET_FEATURE == 0x80886611);
+static_assert(FF_IOC_SET_EVENT_TYPE == 0x40046612);
+static_assert(FF_IOC_GET_EVENT_TYPE == 0x80046612);
+static_assert(FF_IOC_GET_EVENT_INFO == 0x80046613);
+
+static int ff_set_reset(struct ff_context *ctx, bool high)
 {
-	ff_context_t *ff_ctx = g_ff_ctx;
-
-	if (power_on) {
-		ff_set_reset(ff_ctx, 0);
-		msleep(5);
-		ff_power_on(ff_ctx, 1);
-		msleep(10);
-		ff_set_reset(ff_ctx, 1);
-		msleep(10);
-	} else {
-		ff_set_reset(ff_ctx, 0);
-		msleep(5);
-		ff_power_on(ff_ctx, 0);
-		msleep(100);
-	}
-
-	return 0;
+	return pinctrl_select_state(ctx->pinctrl, high ? ctx->pins_reset_high :
+							 ctx->pins_reset_low);
 }
 
-int ff_init_driver(void)
+static int ff_set_power(struct ff_context *ctx, bool on)
 {
-	int ret = 0;
-	ff_context_t *ff_ctx = g_ff_ctx;
+	int ret;
 
-	if (ff_ctx->b_driver_inited)
-		return -EINVAL;
+	if (ctx->power_on == on)
+		return 0;
 
-	ret = ff_init_pins(ff_ctx);
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev, "init gpio pins fails,ret=%d\n",
-			ret);
+	ret = on ? regulator_enable(ctx->vdd) : regulator_disable(ctx->vdd);
+	if (ret) {
+		dev_err(ctx->dev, "cannot switch power %s: %d\n",
+			on ? "on" : "off", ret);
 		return ret;
 	}
 
-	ret = ff_init_power(ff_ctx);
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev, "init power fails,ret=%d\n", ret);
-		goto err_init_power;
-	}
+	ctx->power_on = on;
 
-	ff_ctx->b_driver_inited = true;
 	return 0;
-
-err_init_power:
-	if (ff_ctx->b_use_pinctrl && ff_ctx->pinctrl) {
-		devm_pinctrl_put(ff_ctx->pinctrl);
-		ff_ctx->pins_irq_as_int = NULL;
-		ff_ctx->pins_reset_low = NULL;
-		ff_ctx->pins_reset_high = NULL;
-		ff_ctx->pins_power_low = NULL;
-		ff_ctx->pins_power_high = NULL;
-	} else if (!ff_ctx->b_use_pinctrl) {
-		if (gpio_is_valid(ff_ctx->irq_gpio))
-			gpio_free(ff_ctx->irq_gpio);
-		if (gpio_is_valid(ff_ctx->reset_gpio))
-			gpio_free(ff_ctx->reset_gpio);
-	}
-
-	return ret;
 }
 
-int ff_free_driver(void)
+static void ff_power_down(struct ff_context *ctx)
 {
-	int ret = 0;
-	ff_context_t *ff_ctx = g_ff_ctx;
-
-	if (!ff_ctx->b_driver_inited)
-		return -EINVAL;
-
-	/*free power pin*/
-	if (!ff_ctx->b_power_always_on) {
-		if (ff_ctx->b_power_on) {
-			ff_set_reset(ff_ctx, 0);
-			msleep(5);
-			ff_power_on(ff_ctx, 0);
-			msleep(10);
-		}
-
-		if (ff_ctx->b_use_regulator && ff_ctx->ff_vdd)
-			regulator_put(ff_ctx->ff_vdd);
-		if (!ff_ctx->b_use_regulator && !ff_ctx->b_use_pinctrl) {
-			if (gpio_is_valid(ff_ctx->vdd_gpio))
-				gpio_free(ff_ctx->vdd_gpio);
-		}
-	}
-
-	/*free rst/int pins*/
-	if (ff_ctx->b_use_pinctrl && ff_ctx->pinctrl) {
-		devm_pinctrl_put(ff_ctx->pinctrl);
-		ff_ctx->pins_irq_as_int = NULL;
-		ff_ctx->pins_reset_low = NULL;
-		ff_ctx->pins_reset_high = NULL;
-		ff_ctx->pins_power_low = NULL;
-		ff_ctx->pins_power_high = NULL;
-	} else if (!ff_ctx->b_use_pinctrl) {
-		if (gpio_is_valid(ff_ctx->irq_gpio))
-			gpio_free(ff_ctx->irq_gpio);
-		if (gpio_is_valid(ff_ctx->reset_gpio))
-			gpio_free(ff_ctx->reset_gpio);
-	}
-
-	ff_ctx->b_driver_inited = false;
-	return ret;
+	ff_set_reset(ctx, false);
+	msleep(5);
+	ff_set_power(ctx, false);
 }
 
-/* ff_reset interface */
-static ssize_t ff_reset_show(struct device *dev, struct device_attribute *attr,
-			     char *buf)
+static void ff_event_work(struct work_struct *work)
 {
-	ssize_t count = 0;
-	struct platform_device *pdev = to_platform_device(dev);
-	ff_context_t *ff_ctx = platform_get_drvdata(pdev);
+	struct ff_context *ctx =
+		container_of(work, struct ff_context, event_work);
+	char *envp[] = { "FF_INTERRUPT", NULL };
 
-	if (ff_ctx && ff_ctx->b_driver_inited) {
-		ff_set_reset(ff_ctx, 0);
-		msleep(10);
-		ff_set_reset(ff_ctx, 1);
-		count = snprintf(buf, PAGE_SIZE,
-				 "fingerprint device has been reset\n");
+	/* Give user space time to react */
+	__pm_wakeup_event(ctx->ws, FF_WAKELOCK_TIMEOUT_MS);
+
+	switch (READ_ONCE(ctx->event_type)) {
+	case FF_EVENT_POLL:
+		xchg(&ctx->poll_event, FF_POLLEVT_INTERRUPT);
+		wake_up_interruptible(&ctx->wait_queue);
+		break;
+	case FF_EVENT_NETLINK:
+		kobject_uevent_env(&ctx->fp_dev->kobj, KOBJ_CHANGE, envp);
+		break;
 	}
-	return count;
 }
 
-static ssize_t ff_reset_store(struct device *dev, struct device_attribute *attr,
-			      const char *buf, size_t count)
+static irqreturn_t ff_irq_handler(int irq, void *data)
 {
-	struct platform_device *pdev = to_platform_device(dev);
-	ff_context_t *ff_ctx = platform_get_drvdata(pdev);
+	struct ff_context *ctx = data;
 
-	if (buf[0] == '1') {
-		ff_set_reset(ff_ctx, 1);
-	} else if (buf[0] == '0') {
-		ff_set_reset(ff_ctx, 0);
-	}
-	return count;
-}
-
-/* ff_irq interface */
-static ssize_t ff_irq_show(struct device *dev, struct device_attribute *attr,
-			   char *buf)
-{
-	ssize_t count = 0;
-	struct platform_device *pdev = to_platform_device(dev);
-	ff_context_t *ff_ctx = platform_get_drvdata(pdev);
-
-	if (ff_ctx && (ff_ctx->irq_num > 0) && ff_ctx->b_driver_inited) {
-		struct irq_desc *desc = irq_to_desc(ff_ctx->irq_num);
-		count = snprintf(buf, PAGE_SIZE, "irq_depth:%d\n", desc->depth);
-	}
-	return count;
-}
-
-static ssize_t ff_irq_store(struct device *dev, struct device_attribute *attr,
-			    const char *buf, size_t count)
-{
-	struct platform_device *pdev = to_platform_device(dev);
-	ff_context_t *ff_ctx = platform_get_drvdata(pdev);
-
-	if (buf[0] == '1') {
-		ff_set_irq(ff_ctx, 1);
-	} else if (buf[0] == '0') {
-		ff_set_irq(ff_ctx, 0);
-	}
-	return count;
-}
-
-/* ff_info interface */
-static ssize_t ff_info_show(struct device *dev, struct device_attribute *attr,
-			    char *buf)
-{
-	ssize_t count = 0;
-	struct platform_device *pdev = to_platform_device(dev);
-	ff_context_t *ff_ctx = platform_get_drvdata(pdev);
-
-	if (ff_ctx) {
-		count += snprintf(buf + count, PAGE_SIZE,
-				  "gpio,reset:%d,int:%d-%d,power:%d\n",
-				  ff_ctx->reset_gpio, ff_ctx->irq_gpio,
-				  ff_ctx->irq_num, ff_ctx->vdd_gpio);
-		count += snprintf(
-			buf + count, PAGE_SIZE,
-			"power_always_on:%d,use_regulator:%d,use_pinctrl:%d\n",
-			ff_ctx->b_power_always_on, ff_ctx->b_use_regulator,
-			ff_ctx->b_use_pinctrl);
-		count += snprintf(buf + count, PAGE_SIZE,
-				  "read_chip:%d,ree:%d,screen on/off:%d\n",
-				  ff_ctx->b_read_chipid, ff_ctx->b_ree,
-				  ff_ctx->b_screen_onoff_event);
-
-		count += snprintf(buf + count, PAGE_SIZE,
-				  "driver_init:%d,power_on:%d,irq_en:%d\n",
-				  ff_ctx->b_driver_inited, ff_ctx->b_power_on,
-				  ff_ctx->b_irq_enabled);
-
-		count += snprintf(buf + count, PAGE_SIZE,
-				  "spiclk_support:%d,spiclk_enabled:%d\n",
-				  ff_ctx->b_spiclk, ff_ctx->b_spiclk_enabled);
-
-		count += snprintf(buf + count, PAGE_SIZE,
-				  "gesture_en:0,0-0-0-0\n");
-
-		count += snprintf(buf + count, PAGE_SIZE, "chid id:0x%x\n",
-				  ff_ctx->chip_id);
-	}
-	return count;
-}
-
-static ssize_t ff_info_store(struct device *dev, struct device_attribute *attr,
-			     const char *buf, size_t count)
-{
-	struct platform_device *pdev = to_platform_device(dev);
-	ff_context_t *ff_ctx = platform_get_drvdata(pdev);
-
-	if (buf[0] == '1') {
-		ff_ctl_init_driver(ff_ctx);
-	} else if (buf[0] == '0') {
-		ff_ctl_free_driver(ff_ctx);
-	}
-	return count;
-}
-
-static DEVICE_ATTR(ff_reset, S_IRUGO | S_IWUSR, ff_reset_show, ff_reset_store);
-static DEVICE_ATTR(ff_irq, S_IRUGO | S_IWUSR, ff_irq_show, ff_irq_store);
-static DEVICE_ATTR(ff_info, S_IRUGO | S_IWUSR, ff_info_show, ff_info_store);
-&dev_attr_ff_reset.attr, &dev_attr_ff_irq.attr, &dev_attr_ff_info.attr, NULL
-}
-;
-static struct attribute_group ff_attrs_group = { .attrs = ff_attrs };
-
-static void ff_work_device_event(struct work_struct *ws)
-{
-	ff_context_t *ff_ctx = container_of(ws, ff_context_t, event_work);
-	char *uevent_env[2] = { "FF_INTERRUPT", NULL };
-
-	/* System should keep wakeup for 2 seconds at least. */
-	__pm_wakeup_event(ff_ctx->p_ws, jiffies_to_msecs(FF_WAKELOCK_TIMEOUT));
-
-	if (ff_ctx->event_type == FF_EVENT_POLL) {
-		ff_ctx->poll_event |= FF_POLLEVT_INTERRUPT;
-		wake_up_interruptible(&ff_ctx->wait_queue_head);
-	} else if (ff_ctx->event_type == FF_EVENT_NETLINK) {
-		kobject_uevent_env(&ff_ctx->fp_dev->kobj, KOBJ_CHANGE,
-				   uevent_env);
-	} else
-		dev_err(&ff_ctx->pdev->dev, "unknowed event type:%d\n",
-			ff_ctx->event_type);
-}
-
-static irqreturn_t ff_irq_handler(int irq, void *dev_id)
-{
-	ff_context_t *ff_ctx = (ff_context_t *)dev_id;
-
-	if (ff_ctx && (likely(irq == ff_ctx->irq_num))) {
-		schedule_work(&ff_ctx->event_work);
-	}
+	schedule_work(&ctx->event_work);
 
 	return IRQ_HANDLED;
 }
 
-static void ff_parse_dt(struct device *dev, ff_context_t *ff_ctx)
+static int ff_set_irq(struct ff_context *ctx, bool enable)
 {
-	struct device_node *np = dev->of_node;
-
-	/*check if power is always on*/
-	ff_ctx->b_power_always_on =
-		of_property_read_bool(np, "focaltech_fp,power-always-on");
-
-	/*check if power regulator is used*/
-	ff_ctx->b_use_regulator =
-		of_property_read_bool(np, "focaltech_fp,use-regulator");
-
-	/*check if pinctrl(irq and reset) is used*/
-	ff_ctx->b_use_pinctrl =
-		of_property_read_bool(np, "focaltech_fp,use-pinctrl");
-
-	/*check if need read chip id*/
-	ff_ctx->b_read_chipid =
-		of_property_read_bool(np, "focaltech_fp,read-chip");
-
-	/*check gpios*/
-	ff_ctx->reset_gpio =
-		of_get_named_gpio(np, "focaltech_fp,reset-gpio", 0);
-	ff_ctx->irq_gpio = of_get_named_gpio(np, "focaltech_fp,irq-gpio", 0);
-	ff_ctx->vdd_gpio = of_get_named_gpio(np, "focaltech_fp,vdd-gpio", 0);
-}
-
-static int ff_init_pins(ff_context_t *ff_ctx)
-{
-	int ret = 0;
-
-	/*get pinctrl from DTS*/
-	ff_ctx->pinctrl = devm_pinctrl_get(&ff_ctx->pdev->dev);
-	if (IS_ERR_OR_NULL(ff_ctx->pinctrl)) {
-		ret = PTR_ERR(ff_ctx->pinctrl);
-		dev_err(&ff_ctx->pdev->dev,
-			"Failed to get pinctrl, please check dts,ret=%d\n",
-			ret);
-		return ret;
-	}
-
-	ff_ctx->pins_spi_mode =
-		pinctrl_lookup_state(ff_ctx->pinctrl, "fp_spi_mode");
-	if (IS_ERR_OR_NULL(ff_ctx->pins_spi_mode)) {
-		ret = PTR_ERR(ff_ctx->pins_spi_mode);
-		dev_err(&ff_ctx->pdev->dev, "fp_spi_mode not found,ret=%d\n",
-			ret);
-		devm_pinctrl_put(ff_ctx->pinctrl);
-		return ret;
-	}
-
-	/*set irq to INT mode as default*/
-	ret = pinctrl_select_state(ff_ctx->pinctrl, ff_ctx->pins_spi_mode);
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev,
-			"pinctrl_select_state:pins_spi_mode fails\n");
-		devm_pinctrl_put(ff_ctx->pinctrl);
-		ff_ctx->pins_reset_low = NULL;
-		ff_ctx->pins_reset_high = NULL;
-		ff_ctx->pins_irq_as_int = NULL;
-		ff_ctx->pins_power_low = NULL;
-		ff_ctx->pins_power_high = NULL;
-		ff_ctx->pins_spi_mode = NULL;
-		return ret;
-	} else
-
-		/* request irq gpio */
-		if (gpio_is_valid(ff_ctx->irq_gpio)) {
-			ret = gpio_request(ff_ctx->irq_gpio, "ff_irq_gpio");
-			if (ret < 0) {
-				dev_err(&ff_ctx->pdev->dev,
-					"irq gpio request failed\n");
-				return ret;
-			}
-
-			ret = gpio_direction_input(ff_ctx->irq_gpio);
-			if (ret < 0) {
-				dev_err(&ff_ctx->pdev->dev,
-					"set_direction for irq gpio failed\n");
-				gpio_free(ff_ctx->irq_gpio);
-				return ret;
-			}
-		}
-
-	/* request reset gpio */
-	if (gpio_is_valid(ff_ctx->reset_gpio)) {
-		ret = gpio_request(ff_ctx->reset_gpio, "ff_reset_gpio");
-		if (ret) {
-			dev_err(&ff_ctx->pdev->dev,
-				"reset gpio request failed\n");
-			if (gpio_is_valid(ff_ctx->irq_gpio))
-				gpio_free(ff_ctx->irq_gpio);
-			return ret;
-		}
-
-		ret = gpio_direction_output(ff_ctx->reset_gpio, 0);
-		if (ret < 0) {
-			dev_err(&ff_ctx->pdev->dev,
-				"set_direction for reset gpio failed\n");
-			if (gpio_is_valid(ff_ctx->irq_gpio))
-				gpio_free(ff_ctx->irq_gpio);
-			gpio_free(ff_ctx->reset_gpio);
-			return ret;
-		}
-	}
-
-	return 0;
-}
-
-static int ff_init_power(ff_context_t *ff_ctx)
-{
-	int ret = 0;
-
-	if (ff_ctx->b_power_always_on) {
+	if (ctx->irq_enabled == enable)
 		return 0;
-	}
 
-	if (ff_ctx->b_use_regulator) {
-		/*get regulator*/
-		ff_ctx->ff_vdd = regulator_get(&ff_ctx->pdev->dev, "ff_vdd");
-		if (IS_ERR_OR_NULL(ff_ctx->ff_vdd)) {
-			ret = PTR_ERR(ff_ctx->ff_vdd);
-			dev_err(&ff_ctx->pdev->dev,
-				"get ff vdd regulator failed,ret=%d\n", ret);
-			return ret;
-		}
+	if (enable)
+		enable_irq(ctx->irq);
+	else
+		disable_irq(ctx->irq);
 
-		if (regulator_count_voltages(ff_ctx->ff_vdd) > 0) {
-			ret = regulator_set_voltage(
-				ff_ctx->ff_vdd, FF_VTG_MIN_UV, FF_VTG_MAX_UV);
-			if (ret) {
-				regulator_put(ff_ctx->ff_vdd);
-				return ret;
-			}
-		}
-	} else if (ff_ctx->b_use_pinctrl) {
-	} else {
-		if (gpio_is_valid(ff_ctx->vdd_gpio)) {
-			ret = gpio_request(ff_ctx->vdd_gpio, "ff_vdd_gpio");
-			if (ret < 0) {
-				dev_err(&ff_ctx->pdev->dev,
-					"vdd gpio request failed\n");
-				return ret;
-			}
+	ctx->irq_enabled = enable;
 
-			ret = gpio_direction_output(ff_ctx->vdd_gpio, 0);
-			if (ret < 0) {
-				dev_err(&ff_ctx->pdev->dev,
-					"set_direction for vdd gpio failed\n");
-				gpio_free(ff_ctx->vdd_gpio);
-				return ret;
-			}
-		}
-	}
-
-	ff_ctx->b_power_on = false;
 	return 0;
 }
 
-static int ff_register_irq(ff_context_t *ff_ctx)
+static int ff_claim(struct ff_context *ctx)
 {
-	int ret = 0;
-	unsigned long irqflags = 0;
-	struct device_node *np = ff_ctx->pdev->dev.of_node;
+	int ret;
 
-	/*get irq num*/
-	ff_ctx->irq_num = gpio_to_irq(ff_ctx->irq_gpio);
-	if (np && ff_ctx->b_use_pinctrl && (ff_ctx->irq_num <= 0)) {
-		ff_ctx->irq_num = irq_of_parse_and_map(np, 0);
+	ret = pinctrl_select_state(ctx->pinctrl, ctx->pins_irq);
+	if (ret)
+		return ret;
+
+	ret = request_irq(ctx->irq, ff_irq_handler, 0, FF_DRV_NAME, ctx);
+	if (ret) {
+		dev_err(ctx->dev, "cannot request the interrupt: %d\n", ret);
+		return ret;
 	}
 
-	if (ff_ctx->irq_num > 0) {
-		irqflags = IRQF_TRIGGER_RISING | IRQF_ONESHOT;
-		ret = request_irq(ff_ctx->irq_num, ff_irq_handler, irqflags,
-				  FF_DRV_NAME, ff_ctx);
-		ff_ctx->b_irq_enabled = true;
-		enable_irq_wake(ff_ctx->irq_num);
-	} else {
-		dev_err(&ff_ctx->pdev->dev, "irq_num:%d is invalid\n",
-			ff_ctx->irq_num);
-		ret = ff_ctx->irq_num;
+	ctx->irq_enabled = true;
+	enable_irq_wake(ctx->irq);
+
+	ctx->claimed = true;
+
+	return 0;
+}
+
+static void ff_release(struct ff_context *ctx)
+{
+	if (!ctx->claimed)
+		return;
+
+	disable_irq_wake(ctx->irq);
+	free_irq(ctx->irq, ctx);
+	ctx->irq_enabled = false;
+
+	if (ctx->power_on) {
+		ff_power_down(ctx);
+		msleep(10);
 	}
 
+	ctx->claimed = false;
+}
+
+static int ff_get_version(void __user *argp)
+{
+	char version[FF_DRV_VERSION_LEN] = FF_DRV_VERSION;
+
+	return copy_to_user(argp, version, sizeof(version)) ? -EFAULT : 0;
+}
+
+static int ff_get_feature(void __user *argp)
+{
+	struct ff_feature feature = {
+		.ver = 0x0101,
+		.flags = FF_FEATURE_WAKELOCK | FF_FEATURE_POLLEVT |
+			 FF_FEATURE_RESET_HL,
+	};
+
+	return copy_to_user(argp, &feature, sizeof(feature)) ? -EFAULT : 0;
+}
+
+static int ff_acquire_wakelock(struct ff_context *ctx, u32 __user *argp)
+{
+	u32 ms;
+
+	if (get_user(ms, argp))
+		return -EFAULT;
+
+	if (ms)
+		__pm_wakeup_event(ctx->ws_ctl, ms);
+	else
+		__pm_stay_awake(ctx->ws_ctl);
+
+	return 0;
+}
+
+static int ff_reset(struct ff_context *ctx)
+{
+	int ret;
+
+	ret = ff_set_reset(ctx, false);
+	if (ret)
+		return ret;
+
+	msleep(10);
+
+	return ff_set_reset(ctx, true);
+}
+
+static long ff_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	struct ff_context *ctx = filp->private_data;
+	void __user *argp = (void __user *)arg;
+	int __user *intp = argp;
+	int value;
+
+	guard(mutex)(&ctx->lock);
+
+	switch (cmd) {
+	case FF_IOC_INIT_DRIVER:
+		ff_release(ctx);
+		return ff_claim(ctx);
+	case FF_IOC_FREE_DRIVER:
+		ff_release(ctx);
+		return 0;
+	case FF_IOC_GET_EVENT_INFO:
+		return put_user(xchg(&ctx->poll_event, FF_POLLEVT_NONE), intp);
+	case FF_IOC_GET_EVENT_TYPE:
+		return put_user(ctx->event_type, intp);
+	case FF_IOC_SET_EVENT_TYPE:
+		if (get_user(value, intp))
+			return -EFAULT;
+		WRITE_ONCE(ctx->event_type, value);
+		return 0;
+	case FF_IOC_GET_VERSION:
+		return ff_get_version(argp);
+	case FF_IOC_GET_FEATURE:
+		return ff_get_feature(argp);
+	case FF_IOC_WAKELOCK_ACQUIRE:
+		return ff_acquire_wakelock(ctx, argp);
+	case FF_IOC_WAKELOCK_RELEASE:
+		__pm_relax(ctx->ws_ctl);
+		return 0;
+	case FF_IOC_ENABLE_SPI_CLK:
+	case FF_IOC_DISABLE_SPI_CLK:
+		/* The TEE takes care of that */
+		return -EOPNOTSUPP;
+	}
+
+	/* The others need the sensor */
+	if (!ctx->claimed)
+		return -EINVAL;
+
+	switch (cmd) {
+	case FF_IOC_RESET_DEVICE:
+		return ff_reset(ctx);
+	case FF_IOC_RESET_DEVICE_HL:
+		return ff_set_reset(ctx, arg);
+	case FF_IOC_ENABLE_IRQ:
+		return ff_set_irq(ctx, true);
+	case FF_IOC_DISABLE_IRQ:
+		return ff_set_irq(ctx, false);
+	case FF_IOC_ENABLE_POWER:
+		return ff_set_power(ctx, true);
+	case FF_IOC_DISABLE_POWER:
+		return ff_set_power(ctx, false);
+	default:
+		return -EINVAL;
+	}
+}
+
+static __poll_t ff_poll(struct file *filp, struct poll_table_struct *wait)
+{
+	struct ff_context *ctx = filp->private_data;
+
+	poll_wait(filp, &ctx->wait_queue, wait);
+
+	return READ_ONCE(ctx->poll_event) ? EPOLLIN | EPOLLRDNORM : 0;
+}
+
+static int ff_open(struct inode *inode, struct file *filp)
+{
+	filp->private_data =
+		container_of(inode->i_cdev, struct ff_context, cdev);
+
+	return 0;
+}
+
+static const struct file_operations ff_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = ff_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
+	.poll = ff_poll,
+	.open = ff_open,
+};
+
+/* The vendor's format, including what is fixed here; user space parses it */
+static ssize_t ff_info_show(struct device *dev, struct device_attribute *attr,
+			    char *buf)
+{
+	struct ff_context *ctx = dev_get_drvdata(dev);
+
+	guard(mutex)(&ctx->lock);
+
+	return sysfs_emit(buf,
+			  "gpio,reset:%d,int:%d-%d,power:%d\n"
+			  "power_always_on:0,use_regulator:1,use_pinctrl:1\n"
+			  "read_chip:1,ree:0,screen on/off:0\n"
+			  "driver_init:%d,power_on:%d,irq_en:%d\n"
+			  "spiclk_support:0,spiclk_enabled:0\n"
+			  "gesture_en:0,0-0-0-0\n"
+			  "chid id:0x%x\n",
+			  -ENOENT, -ENOENT, ctx->irq, -ENOENT,
+			  ctx->claimed, ctx->power_on, ctx->irq_enabled,
+			  ctx->chip_id);
+}
+static DEVICE_ATTR_RO(ff_info);
+
+static struct attribute *ff_attrs[] = {
+	&dev_attr_ff_info.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(ff);
+
+static int ff_get_resources(struct ff_context *ctx)
+{
+	struct device *dev = ctx->dev;
+	int ret;
+
+	ctx->pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR(ctx->pinctrl))
+		return dev_err_probe(dev, PTR_ERR(ctx->pinctrl), "no pins\n");
+
+	ctx->pins_reset_high =
+		pinctrl_lookup_state(ctx->pinctrl, "ff_pins_reset_high");
+	ctx->pins_reset_low =
+		pinctrl_lookup_state(ctx->pinctrl, "ff_pins_reset_low");
+	ctx->pins_irq =
+		pinctrl_lookup_state(ctx->pinctrl, "ff_pins_irq_as_int");
+	if (IS_ERR(ctx->pins_reset_high) || IS_ERR(ctx->pins_reset_low) ||
+	    IS_ERR(ctx->pins_irq))
+		return dev_err_probe(dev, -EINVAL, "missing pin state\n");
+
+	ctx->irq = platform_get_irq(to_platform_device(dev), 0);
+	if (ctx->irq < 0)
+		return ctx->irq;
+
+	ctx->vdd = devm_regulator_get(dev, "vdd");
+	if (IS_ERR(ctx->vdd))
+		return dev_err_probe(dev, PTR_ERR(ctx->vdd), "no supply\n");
+
+	ret = regulator_set_voltage(ctx->vdd, FF_VDD_UV, FF_VDD_UV);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot set the voltage\n");
+
+	return 0;
+}
+
+static int ff_identify(struct ff_context *ctx)
+{
+	int ret;
+
+	ret = pinctrl_select_state(ctx->pinctrl, ctx->pins_irq);
+	if (ret)
+		return ret;
+
+	ret = ff_set_reset(ctx, false);
+	if (ret)
+		return ret;
+	msleep(5);
+
+	ret = ff_set_power(ctx, true);
+	if (ret)
+		return ret;
+	msleep(10);
+
+	ret = ff_set_reset(ctx, true);
+	if (!ret) {
+		msleep(10);
+		ret = ff_chip_read_id(&ctx->chip_id);
+	}
+
+	ff_power_down(ctx);
+	msleep(100);
+
+	if (ret)
+		return dev_err_probe(ctx->dev, ret, "cannot read the chip ID\n");
+
+	if (ctx->chip_id != FF_CHIP_ID)
+		return dev_err_probe(ctx->dev, -ENODEV,
+				     "unknown chip ID 0x%04x\n", ctx->chip_id);
+
+	return 0;
+}
+
+static void ff_unregister_wakeup(void *data)
+{
+	struct ff_context *ctx = data;
+
+	cancel_work_sync(&ctx->event_work);
+	wakeup_source_unregister(ctx->ws_ctl);
+	wakeup_source_unregister(ctx->ws);
+}
+
+/* Creates /dev/focaltech_fp */
+static int ff_register_device(struct ff_context *ctx)
+{
+	dev_t devno;
+	int ret;
+
+	ret = alloc_chrdev_region(&devno, 0, 1, FF_DRV_NAME);
+	if (ret)
+		return ret;
+
+	cdev_init(&ctx->cdev, &ff_fops);
+	ctx->cdev.owner = THIS_MODULE;
+	ret = cdev_add(&ctx->cdev, devno, 1);
+	if (ret)
+		goto err_region;
+
+	ctx->class = class_create(FF_DRV_NAME);
+	if (IS_ERR(ctx->class)) {
+		ret = PTR_ERR(ctx->class);
+		goto err_cdev;
+	}
+
+	ctx->fp_dev = device_create(ctx->class, NULL, devno, ctx, FF_DRV_NAME);
+	if (IS_ERR(ctx->fp_dev)) {
+		ret = PTR_ERR(ctx->fp_dev);
+		goto err_class;
+	}
+
+	return 0;
+
+err_class:
+	class_destroy(ctx->class);
+err_cdev:
+	cdev_del(&ctx->cdev);
+err_region:
+	unregister_chrdev_region(devno, 1);
 	return ret;
-}
-
-/*create /dev/focaltech_fp*/
-static int ff_register_device(ff_context_t *ff_ctx)
-{
-	int ret = 0;
-	dev_t ff_devno;
-
-	ret = alloc_chrdev_region(&ff_devno, 0, 1, FF_DRV_NAME);
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev,
-			"can't  get ff major number,ret=%d\n", ret);
-		return ret;
-	}
-
-	cdev_init(&ff_ctx->ff_cdev, &ff_fops);
-	ff_ctx->ff_cdev.owner = THIS_MODULE;
-	ff_ctx->ff_cdev.ops = &ff_fops;
-	ret = cdev_add(&ff_ctx->ff_cdev, ff_devno, 1);
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev, "ff cdev add fails,ret=%d\n", ret);
-		unregister_chrdev_region(ff_devno, 1);
-		return ret;
-	}
-
-	ff_ctx->ff_class = class_create(THIS_MODULE, FF_DRV_NAME);
-	if (IS_ERR(ff_ctx->ff_class)) {
-		ret = PTR_ERR(ff_ctx->ff_class);
-		dev_err(&ff_ctx->pdev->dev, "create ff class fails,ret=%d\n",
-			ret);
-		cdev_del(&ff_ctx->ff_cdev);
-		unregister_chrdev_region(ff_devno, 1);
-		return ret;
-	}
-
-	ff_ctx->fp_dev = device_create(ff_ctx->ff_class, NULL, ff_devno, ff_ctx,
-				       FF_DRV_NAME);
-	if (IS_ERR(ff_ctx->fp_dev)) {
-		ret = PTR_ERR(ff_ctx->fp_dev);
-		dev_err(&ff_ctx->pdev->dev, "ff device_create failed,ret=%d\n",
-			ret);
-		class_destroy(ff_ctx->ff_class);
-		cdev_del(&ff_ctx->ff_cdev);
-		unregister_chrdev_region(ff_devno, 1);
-		return ret;
-	}
-
-	return 0;
 }
 
 static int ff_probe(struct platform_device *pdev)
 {
-	int ret = 0;
-	ff_context_t *ff_ctx = NULL;
+	struct device *dev = &pdev->dev;
+	struct ff_context *ctx;
+	int ret;
 
-	ff_ctx = kzalloc(sizeof(ff_context_t), GFP_KERNEL);
-	if (!ff_ctx) {
-		dev_err(&ff_ctx->pdev->dev, "kzalloc for ff_context_t fails\n");
+	/* Asked for before the sensor is powered up for nothing */
+	if (!tee_spi_available())
+		return dev_err_probe(dev, -EPROBE_DEFER, "waiting for the TEE\n");
+
+	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
+	if (!ctx)
 		return -ENOMEM;
-	}
 
-	ff_ctx->chip_id = 0x0000;
-	ff_ctx->probe_id_ret = 0;
-	ff_ctx->b_screen_onoff_event = false;
-	ff_ctx->b_spiclk = false;
+	ctx->dev = dev;
+	ctx->event_type = FF_EVENT_NETLINK;
+	INIT_WORK(&ctx->event_work, ff_event_work);
+	init_waitqueue_head(&ctx->wait_queue);
+	platform_set_drvdata(pdev, ctx);
 
-	/*parse dts*/
-	ff_parse_dt(&pdev->dev, ff_ctx);
+	ret = devm_mutex_init(dev, &ctx->lock);
+	if (ret)
+		return ret;
 
-	/*variables*/
-	ff_ctx->pdev = pdev;
-	ff_ctx->feature.ver = 0x0101;
-	ff_ctx->feature.fbs_wakelock = true;
-	ff_ctx->feature.fbs_power_const = (ff_ctx->b_power_always_on) ? true :
-									false;
-	ff_ctx->feature.fbs_screen_onoff =
-		(ff_ctx->b_screen_onoff_event) ? true : false;
-	ff_ctx->feature.fbs_pollevt = true;
-	ff_ctx->feature.fbs_reset_hl = true;
-	ff_ctx->feature.fbs_spiclk = (ff_ctx->b_spiclk) ? true : false;
-	ff_ctx->feature.fbs_spiclk_hz = false;
-	ff_ctx->poll_event = FF_POLLEVT_NONE;
-	ff_ctx->event_type = FF_EVENT_NETLINK;
+	ret = ff_get_resources(ctx);
+	if (ret)
+		return ret;
 
-	/* Init the interrupt workqueue. */
-	INIT_WORK(&ff_ctx->event_work, ff_work_device_event);
-	init_waitqueue_head(&ff_ctx->wait_queue_head);
+	ret = ff_identify(ctx);
+	if (ret)
+		return ret;
 
-	/* Init the wake lock. */
-	ff_ctx->p_ws = wakeup_source_register(&pdev->dev, "ff_wake_lock");
-	ff_ctx->p_ws_ctl =
-		wakeup_source_register(&pdev->dev, "ff_wake_lock_ctl");
-	if (!ff_ctx->p_ws || !ff_ctx->p_ws_ctl) {
-		dev_err(&ff_ctx->pdev->dev, "init wakeup_source fails,ret=%d\n",
-			ret);
-		goto err_init_ws;
-	}
+	ctx->ws = wakeup_source_register(dev, "ff_wake_lock");
+	ctx->ws_ctl = wakeup_source_register(dev, "ff_wake_lock_ctl");
+	ret = devm_add_action_or_reset(dev, ff_unregister_wakeup, ctx);
+	if (ret)
+		return ret;
+	if (IS_ENABLED(CONFIG_PM_SLEEP) && (!ctx->ws || !ctx->ws_ctl))
+		return -ENOMEM;
 
-	ret = ff_register_device(ff_ctx);
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev,
-			"register devce(focaltech_fp) fails,ret=%d\n", ret);
-		goto err_register_device;
-	}
-
-	ret = sysfs_create_group(&pdev->dev.kobj, &ff_attrs_group);
-	if (ret < 0)
-		dev_err(&ff_ctx->pdev->dev, "sysfs_create_group fails\n");
-
-	platform_set_drvdata(pdev, ff_ctx);
-	ff_ctx->b_ff_probe = true;
-	g_ff_ctx = ff_ctx;
-
-	return 0;
-
-err_init_ws:
-err_register_device:
-	wakeup_source_unregister(ff_ctx->p_ws);
-	wakeup_source_unregister(ff_ctx->p_ws_ctl);
-	cancel_work_sync(&ff_ctx->event_work);
-
-	kfree(ff_ctx);
-	ff_ctx = NULL;
-
-	return ret;
+	return ff_register_device(ctx);
 }
 
-static void ff_unprobe(ff_context_t *ff_ctx)
+static void ff_remove(struct platform_device *pdev)
 {
-	if (ff_ctx && ff_ctx->b_ff_probe) {
-		ff_ctx->b_ff_probe = false;
-		if (ff_ctx->b_driver_inited)
-			ff_ctl_free_driver(ff_ctx);
+	struct ff_context *ctx = platform_get_drvdata(pdev);
+	dev_t devno = ctx->cdev.dev;
 
-		sysfs_remove_group(&ff_ctx->pdev->dev.kobj, &ff_attrs_group);
+	/* The interrupt uses the device through the work item */
+	ff_release(ctx);
+	cancel_work_sync(&ctx->event_work);
 
-		/* De-init the wake lock. */
-		wakeup_source_unregister(ff_ctx->p_ws);
-		wakeup_source_unregister(ff_ctx->p_ws_ctl);
-		cancel_work_sync(&ff_ctx->event_work);
-	}
-}
-
-static int ff_remove(struct platform_device *pdev)
-{
-	ff_context_t *ff_ctx = platform_get_drvdata(pdev);
-
-	if (ff_ctx) {
-		ff_unprobe(ff_ctx);
-
-		device_destroy(ff_ctx->ff_class, ff_ctx->ff_cdev.dev);
-		class_destroy(ff_ctx->ff_class);
-		cdev_del(&ff_ctx->ff_cdev);
-		unregister_chrdev_region(ff_ctx->ff_cdev.dev, 1);
-
-		platform_set_drvdata(pdev, NULL);
-		kfree(ff_ctx);
-		ff_ctx = NULL;
-	}
-	return 0;
+	device_destroy(ctx->class, devno);
+	class_destroy(ctx->class);
+	cdev_del(&ctx->cdev);
+	unregister_chrdev_region(devno, 1);
 }
 
 static const struct of_device_id ff_dt_match[] = {
-	{
-		.compatible = "focaltech,fp",
-	},
-	{},
+	{ .compatible = "focaltech,focaltech_fp" },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ff_dt_match);
 
 static struct platform_driver ff_driver = {
-    .driver = {
-        .name = FF_DRV_NAME,
-        .owner = THIS_MODULE,
-        .of_match_table = of_match_ptr(ff_dt_match),
-    },
-    .probe = ff_probe,
-    .remove = ff_remove,
+	.driver = {
+		.name = FF_DRV_NAME,
+		.of_match_table = ff_dt_match,
+		.dev_groups = ff_groups,
+		/* An open device node refers to the context */
+		.suppress_bind_attrs = true,
+	},
+	.probe = ff_probe,
+	.remove = ff_remove,
 };
-
-static int __init ff_driver_init(void)
-{
-	int ret = 0;
-	ret = platform_driver_register(&ff_driver);
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev,
-			"ff platform driver init failed!\n");
-		return ret;
-	}
-
-	return ret;
-}
-
-static void __exit ff_driver_exit(void)
-{
-	platform_driver_unregister(&ff_driver);
-}
-
-module_init(ff_driver_init);
-module_exit(ff_driver_exit);
+module_platform_driver(ff_driver);
 
 MODULE_AUTHOR("FocalTech Fingerprint Department");
-MODULE_DESCRIPTION("FocalTech Fingerprint Driver");
-MODULE_LICENSE("GPL v2");
+MODULE_DESCRIPTION("FocalTech fingerprint reader control");
+MODULE_LICENSE("GPL");
