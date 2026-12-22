@@ -751,12 +751,13 @@ static void mtk_crtc_ddp_irq(void *data)
 			output = mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1];
 			/*
 			 * The update waited for the previous frame, but a DCS
-			 * command may be on the link: the frame then stays
-			 * armed for the next TE, and its flip is not reported
-			 * as done. The mutex is enabled only for a frame that
-			 * starts (its SOF pushes a frame into the pipeline).
+			 * command may be on the link or about to be: the frame
+			 * then stays armed for the next TE, and its flip is not
+			 * reported as done. The mutex is enabled only for a
+			 * frame that starts (its SOF pushes a frame into the
+			 * pipeline), so the link has to be taken before it.
 			 */
-			if (mtk_ddp_comp_busy(output)) {
+			if (!mtk_ddp_comp_frame_claim(output)) {
 				mtk_crtc->cmd_frames_deferred++;
 				drm_dbg_vbl(crtc->dev, "TE: output busy, frame deferred (%lu)\n",
 					    mtk_crtc->cmd_frames_deferred);
@@ -764,12 +765,7 @@ static void mtk_crtc_ddp_irq(void *data)
 			}
 			mtk_crtc->cmd_frame_armed = false;
 			mtk_mutex_enable(mtk_crtc->mutex);
-			if (mtk_ddp_comp_trigger(output)) {
-				/* should not happen after the check above */
-				mtk_crtc->cmd_frame_armed = true;
-				mtk_crtc->cmd_frames_deferred++;
-				goto te_done;
-			}
+			mtk_ddp_comp_trigger(output);
 			if (mtk_crtc->pending_needs_vblank) {
 				mtk_crtc_finish_page_flip(mtk_crtc);
 				mtk_crtc->pending_needs_vblank = false;
