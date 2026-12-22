@@ -890,84 +890,17 @@ static int tz_shm_inc_ref(struct tee_shm *shm)
 		ptee->shm_pool, shm->static_shm.paddr);
 }
 
-#define DEFAULT_SHM_LENGTH_SHIFT	22
-
-#define TZDRV_RESERVED_MEM_COMPAT "trustkernel,shared_mem"
-
-static struct reserved_mem *tee_shared_mem = NULL;
-
-#if !defined(MODULE)
-
-static int __init tkcore_shared_mem_setup(struct reserved_mem *rmem)
+static int get_shared_memory(struct tee_tz *ptee)
 {
-	tee_shared_mem = rmem;
-	return 0;
-}
+	struct resource res;
+	int ret;
 
-RESERVEDMEM_OF_DECLARE(tkcore_shared_mem, TZDRV_RESERVED_MEM_COMPAT,
-		tkcore_shared_mem_setup);
+	ret = of_reserved_mem_region_to_resource(ptee->tee->np, 0, &res);
+	if (ret)
+		return dev_err_probe(DEV, ret, "no shared memory region\n");
 
-static void init_tkcore_shared_mem(void)
-{
-	// do nothing when built-in linux
-}
-
-#else
-
-static void init_tkcore_shared_mem(void)
-{
-	struct device_node *rmem_node;
-	struct reserved_mem *rmem;
-
-	/* Get reserved memory */
-	rmem_node = of_find_compatible_node(NULL, NULL, TZDRV_RESERVED_MEM_COMPAT);
-	if (!rmem_node) {
-		pr_err("no node for reserved memory\n");
-		return;
-	}
-
-	rmem = of_reserved_mem_lookup(rmem_node);
-	if (!rmem) {
-		pr_err("cannot lookup reserved memory\n");
-		return;
-	}
-
-	tee_shared_mem = rmem;
-}
-
-#endif
-
-static int get_shared_memory(unsigned long *base,
-		size_t *length,
-		bool *allocated)
-{
-
-	init_tkcore_shared_mem();
-
-	if (!tee_shared_mem)
-		goto alloc_shm;
-
-	*base = tee_shared_mem->base;
-	*length = tee_shared_mem->size;
-
-	pr_info("use reserved shared memory: [ 0x%lx 0x%lx ]\n",
-			*base, (unsigned long) *length);
-
-	*allocated = false;
-
-	return 0;
-
-alloc_shm:
-	pr_info("use allocated shared memory\n");
-
-	*base = __get_free_pages(GFP_KERNEL,
-		DEFAULT_SHM_LENGTH_SHIFT - PAGE_SHIFT);
-
-	if (*base == 0)
-		return -ENOMEM;
-
-	*allocated = true;
-	*length = 1ul << DEFAULT_SHM_LENGTH_SHIFT;
+	ptee->shm_paddr = res.start;
+	ptee->shm_size = resource_size(&res);
 
 	return 0;
 }
@@ -1041,39 +974,21 @@ static void init_tos_version(struct tee_tz *ptee)
 /* configure_shm - Negotiate Shared Memory configuration with teetz. */
 static int configure_shm(struct tee_tz *ptee)
 {
-	int ret = 0;
-
-	unsigned long shm_base;
-	size_t shm_length;
-	bool shm_alloced = false;
-
-	if (get_shared_memory(&shm_base, &shm_length, &shm_alloced)) {
-		return -ENOMEM;
-	}
+	int ret;
 
 	ptee->shm_cached = true;
 
-	if (shm_alloced) {
-		ptee->shm_vaddr = (void *) shm_base;
-		ptee->shm_paddr = __pa(shm_base);
-	} else {
-		ptee->shm_paddr = shm_base;
-		ptee->shm_vaddr = tee_map_cached_shm(ptee->shm_paddr,
-				shm_length);
-		if (ptee->shm_vaddr == NULL) {
-			pr_warn("map shared mem failed\n");
-			ret = -ENOMEM;
-			goto out;
-		}
+	ptee->shm_vaddr = tee_map_cached_shm(ptee->shm_paddr, ptee->shm_size);
+	if (!ptee->shm_vaddr) {
+		pr_warn("map shared mem failed\n");
+		return -ENOMEM;
 	}
 
-	ptee->shm_pool = tee_shm_pool_create(DEV, shm_length,
+	ptee->shm_pool = tee_shm_pool_create(DEV, ptee->shm_size,
 		ptee->shm_vaddr, ptee->shm_paddr);
 	if (!ptee->shm_pool) {
-		pr_warn("create shm pool failed (%zu)", shm_length);
-		ret = -EINVAL;
-
-		goto out;
+		pr_warn("create shm pool failed (%zu)", ptee->shm_size);
+		return -EINVAL;
 	}
 
 	if (ptee->shm_cached)
@@ -1083,18 +998,14 @@ static int configure_shm(struct tee_tz *ptee)
 	 * currently shared memory is
 	 * hard coded to cacheable
 	 */
-	ret = (int) register_shared_mem(ptee, ptee->shm_paddr, shm_length, true);
+	ret = (int) register_shared_mem(ptee, ptee->shm_paddr,
+					ptee->shm_size, true);
 	if (ret != TEESMC_RETURN_OK) {
 		pr_warn("register shm failed: %d", ret);
-		ret = -EINVAL;
-		goto out;
+		return -EINVAL;
 	}
 
-out:
-	if (ret != 0 && shm_alloced)
-		free_pages(shm_base, DEFAULT_SHM_LENGTH_SHIFT - PAGE_SHIFT);
-
-	return ret;
+	return 0;
 }
 
 #define LOG_BUFFER_SIZE_SHIFT   (17)  //128KiB
@@ -1107,18 +1018,10 @@ static int init_log(struct tee_tz *ptee)
 	unsigned long va;
 	size_t length = 1ul << LOG_BUFFER_SIZE_SHIFT;
 
-	struct device_node *node;
+	/* optional; the log is polled without it */
+	irq_num = irq_of_parse_and_map(tee->np, 0);
 
-	node = of_find_compatible_node(NULL, NULL,
-						"trustkernel,tkcore");
-	if (node) {
-		irq_num = irq_of_parse_and_map(node, 0);
-	} else {
-		pr_err("device node not found\n");
-		irq_num = 0;
-	}
-
-	va = __get_free_pages(GFP_KERNEL,
+	va = __get_free_pages(GFP_KERNEL | __GFP_ZERO,
 		LOG_BUFFER_SIZE_SHIFT - PAGE_SHIFT);
 	if (va == 0ul) {
 		pr_warn("alloc log buffer failed");
@@ -1218,7 +1121,9 @@ static int tz_tee_init(struct tee_tz *ptee, struct tee *tee)
 	ptee->tee = tee;
 
 	/* initialize tee-ree shm buffer */
-	ptee->shm_paddr = 0ul;
+	ret = get_shared_memory(ptee);
+	if (ret)
+		return ret;
 	ptee->shm_vaddr = NULL;
 	ptee->shm_cached = false;
 	ptee->shm_pool = NULL;
@@ -1257,7 +1162,8 @@ static void tz_tee_deinit(struct tee_tz *ptee)
 	tee_wait_queue_exit(&ptee->wait_queue);
 }
 
-static int tee_tz_new(struct device *dev, int dev_id, struct tee **ptr_tee)
+static int tee_tz_new(struct device *dev, struct device_node *np, int dev_id,
+		      struct tee **ptr_tee)
 {
 	int ret = 0;
 
@@ -1274,6 +1180,8 @@ static int tee_tz_new(struct device *dev, int dev_id, struct tee **ptr_tee)
 		ret = -ENOMEM;
 		goto bail0;
 	}
+
+	tee->np = np;
 
 	ptee = tee->priv;
 	ret = tz_tee_init(ptee, tee);
@@ -1314,12 +1222,29 @@ static void tkcore_ffa_remove(struct ffa_device *ffa_dev)
 	tee_tz_free((struct tee_tz *) tee->priv);
 }
 
+static void tkcore_put_node(void *np)
+{
+	of_node_put(np);
+}
+
 static int tkcore_ffa_probe(struct ffa_device *ffa_dev)
 {
 	int rc;
 	struct tee *tee;
+	struct device_node *np;
 
-	rc = tee_tz_new(&ffa_dev->dev, ffa_dev->id, &tee);
+	np = of_find_compatible_node(NULL, NULL, "trustkernel,tkcore");
+	if (!np)
+		return -ENODEV;
+
+	rc = devm_add_action_or_reset(&ffa_dev->dev, tkcore_put_node, np);
+	if (rc)
+		return rc;
+
+	if (!of_device_is_available(np))
+		return -ENODEV;
+
+	rc = tee_tz_new(&ffa_dev->dev, np, ffa_dev->id, &tee);
 	if (rc != 0)
 		return rc;
 

@@ -576,10 +576,8 @@ static int register_klog_irq(struct tee *tee, struct klog *klog)
 {
 	int r;
 
-	if (tee->log.irq == 0) {
-		pr_warn("unknown tee log irq\n");
+	if (tee->log.irq == 0)
 		return 0;
-	}
 
 	pr_info("tee log irq = %d\n", tee->log.irq);
 

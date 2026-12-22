@@ -97,6 +97,8 @@ struct tee {
 	void *priv;
 	const struct tee_ops *ops;
 	struct device *dev;
+	/* the node that describes the TEE; FF-A devices have none */
+	struct device_node *np;
 
 	struct list_head udevs;
 
