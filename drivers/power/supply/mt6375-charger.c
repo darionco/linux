@@ -144,7 +144,6 @@ struct mt6375_chg {
 	unsigned long blind_poll;	/* jiffies at that poll or the attachment */
 	unsigned long blind_left;	/* jiffies this attachment may still be blind */
 	bool online;
-	bool boot_port;
 };
 
 static int mt6375_chg_write(struct mt6375_chg *chg, unsigned int reg,
@@ -279,8 +278,8 @@ static void mt6375_chg_attach_work(struct work_struct *work)
 {
 	struct mt6375_chg *chg = container_of(work, struct mt6375_chg,
 					      attach_work.work);
-	unsigned int val, port = MT6375_PORT_NOINFO;
-	bool online, boot;
+	unsigned int val;
+	bool online;
 	int ret;
 
 	mutex_lock(&chg->lock);
@@ -294,8 +293,6 @@ static void mt6375_chg_attach_work(struct work_struct *work)
 		goto out_unlock;
 	}
 	online = val & MT6375_PWR_RDY;
-	boot = chg->boot_port;
-	chg->boot_port = false;
 	if (online == chg->online)
 		goto out_unlock;
 	chg->online = online;
@@ -320,20 +317,14 @@ static void mt6375_chg_attach_work(struct work_struct *work)
 	}
 	chg->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 
-	/* At boot, keep the port type the bootloader detected. */
-	if (online && boot &&
-	    !regmap_read(chg->regmap, MT6375_REG_BC12_STAT, &val))
-		port = val & MT6375_PORT_STAT_MASK;
-
-	if (mt6375_chg_apply_port(chg, port)) {
-		mt6375_chg_force_default(chg);
-		/* Restart detection; bc12-dn reports the port type. */
-		regmap_clear_bits(chg->regmap, MT6375_REG_BC12_FUNC,
-				  MT6375_BC12_EN);
-		if (online)
-			regmap_set_bits(chg->regmap, MT6375_REG_BC12_FUNC,
-					MT6375_BC12_EN);
-	}
+	mt6375_chg_force_default(chg);
+	/*
+	 * Restart detection; bc12-dn reports the port type. Do not use the
+	 * type the boot loader has left: the cable may have been moved since.
+	 */
+	regmap_clear_bits(chg->regmap, MT6375_REG_BC12_FUNC, MT6375_BC12_EN);
+	if (online)
+		regmap_set_bits(chg->regmap, MT6375_REG_BC12_FUNC, MT6375_BC12_EN);
 
 	if (online)
 		mod_delayed_work(system_dfl_wq, &chg->temp_work, 0);
@@ -573,6 +564,7 @@ static int mt6375_chg_set_property(struct power_supply *psy,
 {
 	struct mt6375_chg *chg = power_supply_get_drvdata(psy);
 	unsigned int stat;
+	bool vbus;
 	int ret;
 
 	if (psp != POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT ||
@@ -580,13 +572,15 @@ static int mt6375_chg_set_property(struct power_supply *psy,
 		return -EINVAL;
 
 	mutex_lock(&chg->lock);
-	chg->typec_ua = 0;
-	if (val->intval && chg->online && chg->protection_ok &&
-	    !regmap_read(chg->regmap, MT6375_REG_CHG_STAT0, &stat) &&
-	    (stat & MT6375_PWR_RDY))
-		chg->typec_ua = val->intval;
-	/* A source the Type-C port does not vouch for loses its BC1.2 limit. */
-	if (!chg->typec_ua)
+	vbus = chg->online && chg->protection_ok &&
+	       !regmap_read(chg->regmap, MT6375_REG_CHG_STAT0, &stat) &&
+	       (stat & MT6375_PWR_RDY);
+	chg->typec_ua = vbus ? val->intval : 0;
+	/*
+	 * BC1.2 is measured once per attachment. The result stays valid, but
+	 * unused without a Type-C limit, until VBUS goes away.
+	 */
+	if (!vbus)
 		chg->bc12_ua = MT6375_SDP_UA;
 
 	ret = mt6375_chg_set_current(chg, chg->bc12_ua);
@@ -794,7 +788,6 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 	chg->dev = dev;
 	chg->health = POWER_SUPPLY_HEALTH_GOOD;
 	chg->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
-	chg->boot_port = true;
 	platform_set_drvdata(pdev, chg);
 
 	chg->regmap = dev_get_regmap(dev->parent, NULL);
