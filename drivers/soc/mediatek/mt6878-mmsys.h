@@ -229,15 +229,6 @@ static const struct mtk_mmsys_keep_block mt6878_keep_blocks[] = {
 };
 
 /*
- * The whole mmsys config window, read only while the DISP domain is on (at
- * probe and when the path is written back); the MediaTek driver itself
- * dumps 0x000..0x90f, 0xb40, 0xbc0 and the crossbars.
- */
-static const struct mtk_mmsys_reg_range mt6878_cfg_ranges[] = {
-	{ 0x000, 0x1000 },
-};
-
-/*
  * CMDQ_ENABLE_DISP_VA handshake of the MediaTek kernel (mtk_drm_crtc.c,
  * mtk_crtc_prepare_instr(), before the path is connected at CRTC enable):
  * the secure firmware runs its own instructions on the display GCE, which
@@ -251,22 +242,9 @@ static const struct mtk_mmsys_reg_range mt6878_cfg_ranges[] = {
 
 /*
  * DIS0_PWR_CON of the SPM: the firmware starts its DISP_VA program only
- * with bits 31:30 (the power acks) set; the display larbs whose
- * SMI_LARB_SEC_CON the program writes.
+ * with bits 31:30 (the power acks) set.
  */
 #define MT6878_SPM_DIS0_PWR_CON			0x1c001e70
-#define MT6878_LARB0_BASE			0x1401e000
-#define MT6878_LARB1_BASE			0x1401f000
-
-/*
- * "default-tokens" of the factory GCE-D node: set to 1 by the MediaTek GCE
- * driver at every GCE power up (cmdq_init_cpu()); among them the prebuilt
- * lock tokens of mtk-cmdq-ext.h (682 MDP, 685 MML, 688 VFMT, 691 DISP).
- */
-static const u16 mt6878_gce_tokens[] = {
-	0x2bc, 0x2bd, 0x2be, 0x2bf, 0x2c0, 0x2c6, 0x2c7,
-	0x2aa, 0x2ad, 0x2b0, 0x2b3,
-};
 
 static const struct mtk_mmsys_boot_path mt6878_boot_path = {
 	.cg_sta = { MT6878_MMSYS_CG_CON0, MT6878_MMSYS_CG_CON1 },
@@ -274,17 +252,11 @@ static const struct mtk_mmsys_boot_path mt6878_boot_path = {
 	.cg_keep = { MT6878_CG0_KEEP, MT6878_CG1_KEEP },
 	.blocks = mt6878_keep_blocks,
 	.num_blocks = ARRAY_SIZE(mt6878_keep_blocks),
-	.cfg_ranges = mt6878_cfg_ranges,
-	.num_cfg_ranges = ARRAY_SIZE(mt6878_cfg_ranges),
 	.gce_base = MT6878_GCE_BASE,
 	.mminfra_cfg_base = MT6878_MMINFRA_CFG_BASE,
 	.disp_va_start = MT6878_GCE_TOKEN_DISP_VA_START,
 	.disp_va_end = MT6878_GCE_TOKEN_DISP_VA_END,
-	.gce_tokens = mt6878_gce_tokens,
-	.num_gce_tokens = ARRAY_SIZE(mt6878_gce_tokens),
 	.spm_disp_pwr_con = MT6878_SPM_DIS0_PWR_CON,
-	.larb_base = { MT6878_LARB0_BASE, MT6878_LARB1_BASE },
-	.larb_cg_bit = MT6878_CG0_SMI_COMMON,
 	.va_cg_bit = MT6878_CG0_DISP_WDMA1,
 };
 
