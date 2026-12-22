@@ -12,9 +12,12 @@ one module set are built for every family, one DTB per device.
 
   make O=O ARCH=arm64 LLVM=1 Image modules dtbs
 
-Boot image notes (Unihertz Titan 2 Elite): the stock LK V02.x passes no
-device tree, so CONFIG_TITAN2E_BUILTIN_DTB=y carries the board DTB inside
-the Image; set CONFIG_TITAN2E_BUILTIN_DTB_PATH at build time. The Image
+Boot image notes (Unihertz Titan 2 Elite): the stock LK V02.x always
+passes the Android device tree from its own partitions.
+CONFIG_TITAN2E_BUILTIN_DTB=y carries the board DTB inside the Image, built
+from this source tree. It is used when LK passed that stock tree, or when
+there is no valid one; the log line "Device tree:" says which. Every other
+device boots with the tree it was given. The Image
 plus the OS initramfs are packed into the boot partition A image with
 mkbootimg (header v4) and an AVB hashtree footer per the device manifest
 in SimplyLuma/luma, devices/unihertz/titan2elite.

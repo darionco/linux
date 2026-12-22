@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# MT6878 family fragment (MediaTek Dimensity 800/900/920-class SoC).
+# MT6878 family fragment (MediaTek Dimensity 7300).
 # Merged over arch/arm64/configs/defconfig together with
 # luma/config/luma.fragment (and luma/config/release.fragment for
 # release builds) with scripts/kconfig/merge_config.sh, then
@@ -14,7 +14,9 @@
 # with exactly this value.
 
 # MediaTek MT6878 SoC support.
-# LK V02.x passes no device tree; the Image carries it.
+# The boot loader of the Titan 2 Elite always passes the stock Android
+# device tree. The kernel uses its built-in one instead of that; the trees
+# of all other devices are left alone.
 CONFIG_TITAN2E_BUILTIN_DTB=y
 # Command-mode panel refresh and the vblank source for simpledrm.
 CONFIG_TITAN2E_DSI_KICK=y
