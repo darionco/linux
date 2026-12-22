@@ -4940,6 +4940,8 @@ static void tcpm_reset_port(struct tcpm_port *port)
 	port->vdm_sm_running = false;
 	tcpm_unregister_altmodes(port);
 	tcpm_typec_disconnect(port);
+	if (tcpm_port_is_static_sink(port))
+		typec_set_pwr_opmode(port->typec_port, TYPEC_PWR_MODE_USB);
 	port->attached = false;
 	port->pd_capable = false;
 	port->pps_data.supported = false;
@@ -6495,10 +6497,15 @@ static void _tcpm_cc_change(struct tcpm_port *port, enum typec_cc_status cc1,
 		if (!port->auto_vbus_discharge_enabled && tcpm_port_is_disconnected(port))
 			tcpm_set_state(port, unattached_state(port), 0);
 		else if (!port->pd_capable &&
-			 (cc1 != old_cc1 || cc2 != old_cc2))
+			 (cc1 != old_cc1 || cc2 != old_cc2)) {
 			tcpm_set_current_limit(port,
 					       tcpm_get_current_limit(port),
 					       5000);
+			if (tcpm_port_is_static_sink(port))
+				typec_set_pwr_opmode(port->typec_port,
+						     tcpm_get_pwr_opmode(port->polarity ?
+									 cc2 : cc1));
+		}
 		break;
 
 	case AUDIO_ACC_ATTACHED:
