@@ -3,11 +3,19 @@
 # All Rights Reserved.
 
 config TRUSTKERNEL_TEE_SUPPORT
-	tristate "TrustKernel Trusted Execution Environment Support"
-	default n
-	depends on HAVE_ARM_SMCCC
+	tristate "TrustKernel TEE driver"
+	depends on ARM64 && OF && COMMON_CLK
+	depends on ARM_FFA_TRANSPORT
 	help
-	  Enable the support of TrustKernel TEE drivers.
-	  All Trustkernel related functions will depend on this option.
-	  Say Y if you would like yo enable this feature.
-	  If unsure, say N.
+	  Driver for the TrustKernel trusted execution environment, which
+	  phones with MediaTek SoCs use for the fingerprint reader and for
+	  Gatekeeper. It has its own user space interface, /dev/tkcore_client
+	  and /dev/tkcore_admin, and is not compatible with the generic TEE
+	  subsystem.
+
+	  It needs a "trustkernel,tkcore" node in the device tree. Partitions
+	  have no names before FF-A v1.1, so user space has to load the
+	  modules ffa-module and tkcore_drv by name.
+
+	  To compile this driver as modules, choose M here: the modules will
+	  be called tkcore and tkcore_drv.
