@@ -27,6 +27,7 @@ properties:
       - mediatek,mt2701-disp-mutex
       - mediatek,mt2712-disp-mutex
       - mediatek,mt6795-disp-mutex
+      - mediatek,mt6878-disp-mutex
       - mediatek,mt8167-disp-mutex
       - mediatek,mt8173-disp-mutex
       - mediatek,mt8183-disp-mutex
@@ -95,7 +96,16 @@ required:
   - compatible
   - reg
   - interrupts
-  - power-domains
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6878-disp-mutex
+    else:
+      required:
+        - power-domains
 
 additionalProperties: false
 
