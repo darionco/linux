@@ -1,308 +1,152 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
- *
- * The spi driver for FocalTech FingerPrint driver.
+ * FocalTech fingerprint reader identification
  *
  * Copyright (c) 2017-2022, FocalTech Systems, Ltd., all rights reserved.
- *
- * This software is licensed under the terms of the GNU General Public
- * License version 2, as published by the Free Software Foundation, and
- * may be copied, distributed, and modified under those terms.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
  */
 
-#include "ff_core.h"
-#include "ff_spi.h"
+#include <linux/array_size.h>
+#include <linux/build_bug.h>
+#include <linux/delay.h>
+#include <linux/errno.h>
 #include <linux/tee_fp.h>
+#include <linux/unaligned.h>
 
-/*****************************************************************************
-* Private constant and macro definitions using #define
-*****************************************************************************/
-#undef LOG_TAG
-#define LOG_TAG "focaltech_chip"
+#include "ff_core.h"
 
-#define FF_CMD_SFR_WRITE (0x09)
-#define FF_CMD_SFR_READ (0x08)
-#define FF_CMD_SRAM_WRITE (0x05)
-#define FF_CMD_SRAM_READ (0x04)
-#define FF_SPI_BUF_SIZE (32)
-#define SPI_RETRY_NUMBER (3)
-#define FF_SRAM_CRC_EN (0)
-#define CRC_MIN_BIG_ENOUGH_TO_DIVIDE_VALUE (0x8000)
-#define CRC_POLY16 (0x1021)
-#define CRC_SEED (0xFFFF)
+#define FF_CMD_SFR_WRITE 0x09
+#define FF_CMD_SFR_READ 0x08
+#define FF_CMD_SRAM_WRITE 0x05
+#define FF_CMD_SRAM_READ 0x04
 
-/*****************************************************************************
-* static variable or structure
-*****************************************************************************/
+/* SRAM is addressed in words, with the top bit set */
+#define FF_SRAM_ADDR(byte) (0x8000 | (byte) / 2)
+#define FF_REG_INT_STATUS FF_SRAM_ADDR(0x3508)
+#define FF_REG_CHIP_ID FF_SRAM_ADDR(0x3516)
 
-/*****************************************************************************
-* Global variable or extern global variabls/functions
-*****************************************************************************/
-static struct mt_chip_conf ff_mt_chip_conf = {
-	.setuptime = 30,
-	.holdtime = 30,
-	.high_time = 12,
-	.low_time = 12, /* default 2MHz */
-	.cs_idletime = 10,
-	.ulthgh_thrsh = 0,
-	.sample_sel = POSITIVE_EDGE,
-	.cpol = SPI_CPOL_0,
-	.cpha = SPI_CPHA_0,
-	.rx_mlsb = SPI_MSB,
-	.tx_mlsb = SPI_MSB,
-	.tx_endian = SPI_LENDIAN,
-	.rx_endian = SPI_LENDIAN,
-	.com_mod = FIFO_TRANSFER, /*only read ID*/
-	.pause = PAUSE_MODE_DISABLE,
-	.finish_intr = FINISH_INTR_EN,
-	.deassert = DEASSERT_DISABLE,
-	.ulthigh = ULTRA_HIGH_DISABLE,
-	.tckdly = TICK_DLY0,
+/* What the TEE expects; it holds MediaTek's struct mt_chip_conf */
+struct ff_spi_conf {
+	u32 setuptime;
+	u32 holdtime;
+	u32 high_time;
+	u32 low_time;
+	u32 cs_idletime;
+	u32 ulthgh_thrsh;
+	u32 sample_sel;
+	u32 cs_pol;
+	u32 cpol;
+	u32 cpha;
+	u32 tx_mlsb;
+	u32 rx_mlsb;
+	u32 tx_endian;
+	u32 rx_endian;
+	u32 com_mod;
+	u32 pause;
+	u32 finish_intr;
+	u32 deassert;
+	u32 ulthigh;
+	u32 tckdly;
 };
 
-static int ff_spi_transfer(uint8_t *tx_buf, uint8_t *rx_buf, uint32_t len)
+static_assert(sizeof(struct ff_spi_conf) == 80);
+
+/* Mode 0, MSB first, by FIFO */
+static struct ff_spi_conf ff_spi_conf = {
+	.setuptime = 15,
+	.holdtime = 15,
+	.high_time = 15,
+	.low_time = 15,
+	.cs_idletime = 15,
+	.tx_mlsb = 1,
+	.rx_mlsb = 1,
+	.finish_intr = 1,
+};
+
+static int ff_spi_transfer(u8 *tx, u8 *rx, u32 len)
 {
-	int ret = 0;
-
-	if ((!tx_buf) || (!rx_buf) || (!len)) {
-		dev_err(&ff_ctx->pdev->dev, "tx_buf/rx_buf/len(%d) is null\n",
-			len);
-		return -EINVAL;
-	}
-
-	ret = tee_spi_transfer(&ff_mt_chip_conf, sizeof(struct mt_chip_conf),
-			       tx_buf, rx_buf, len);
-	if (ret) {
-		dev_err(&ff_ctx->pdev->dev, "tee_spi_transfer fail, ret=%d\n",
-			ret);
-	}
-	return ret;
-}
-static uint16_t ff_crc_calc(uint8_t *buf, uint32_t len)
-{
-	uint16_t data = 0;
-	uint16_t crc16 = 0;
-	uint16_t tmp = 0;
-	uint32_t i = 0;
-	uint32_t j = 0;
-
-	crc16 = CRC_SEED;
-	for (i = 0; i < len; i++) {
-		data = buf[i] << 8;
-		for (j = 0; j < 8; j++) {
-			tmp = crc16 ^ data;
-			crc16 = crc16 << 1;
-			data = data << 1;
-			if (CRC_MIN_BIG_ENOUGH_TO_DIVIDE_VALUE ==
-			    (tmp & CRC_MIN_BIG_ENOUGH_TO_DIVIDE_VALUE)) {
-				crc16 = crc16 ^ CRC_POLY16;
-			}
-		}
-	}
-	return crc16;
+	return tee_spi_transfer(&ff_spi_conf, sizeof(ff_spi_conf), tx, rx, len) ?
+		-EIO : 0;
 }
 
-static int ff_sfr_write(uint8_t addr, uint8_t value)
+static int ff_sfr_write(u8 addr, u8 value)
 {
-	int ret = 0;
-	uint8_t txbuf[FF_SPI_BUF_SIZE] = { 0 };
-	uint8_t rxbuf[FF_SPI_BUF_SIZE] = { 0 };
-	uint32_t txlen = 0;
+	u8 tx[] = { FF_CMD_SFR_WRITE, (u8)~FF_CMD_SFR_WRITE, addr, value };
+	u8 rx[ARRAY_SIZE(tx)];
 
-	memset(txbuf, 0, FF_SPI_BUF_SIZE);
-	memset(rxbuf, 0, FF_SPI_BUF_SIZE);
-	txbuf[txlen++] = (uint8_t)(FF_CMD_SFR_WRITE);
-	txbuf[txlen++] = (uint8_t)(~FF_CMD_SFR_WRITE);
-	txbuf[txlen++] = addr;
-	txbuf[txlen++] = value;
-	ret = ff_spi_transfer(txbuf, rxbuf, txlen);
-	if (ret < 0) {
-	}
+	return ff_spi_transfer(tx, rx, sizeof(tx));
+}
+
+static int ff_sfr_read(u8 addr, u8 *value)
+{
+	u8 tx[] = { FF_CMD_SFR_READ, (u8)~FF_CMD_SFR_READ, addr, 0, 0 };
+	u8 rx[ARRAY_SIZE(tx)];
+	int ret;
+
+	ret = ff_spi_transfer(tx, rx, sizeof(tx));
+	if (!ret)
+		*value = rx[4];
+
 	return ret;
 }
 
-static int ff_sfr_read(uint8_t addr, uint8_t *value)
+/* Write a register, wait, and check that it took the value */
+static int ff_sfr_set(u8 addr, u8 value, unsigned int delay_ms)
 {
-	int ret = 0;
-	uint8_t txbuf[FF_SPI_BUF_SIZE] = { 0 };
-	uint8_t rxbuf[FF_SPI_BUF_SIZE] = { 0 };
-	uint32_t txlen = 0;
+	u8 readback;
+	int ret;
 
-	memset(txbuf, 0, FF_SPI_BUF_SIZE);
-	memset(rxbuf, 0, FF_SPI_BUF_SIZE);
-	txbuf[txlen++] = (uint8_t)(FF_CMD_SFR_READ);
-	txbuf[txlen++] = (uint8_t)(~FF_CMD_SFR_READ);
-	txbuf[txlen++] = addr;
-	txbuf[txlen++] = 0;
-	txbuf[txlen++] = 0;
-	ret = ff_spi_transfer(txbuf, rxbuf, txlen);
-	if (ret < 0) {
-	} else {
-		*value = rxbuf[txlen - 1];
-	}
-	return ret;
+	ret = ff_sfr_write(addr, value);
+	if (ret)
+		return ret;
+
+	msleep(delay_ms);
+
+	ret = ff_sfr_read(addr, &readback);
+	if (ret)
+		return ret;
+
+	return readback == value ? 0 : -EIO;
 }
 
-static int ff_sram_write(uint16_t addr, uint16_t value)
+/* Read the ID of the sensor, which has just been powered up and reset */
+int ff_chip_read_id(u16 *id)
 {
-	int ret = 0;
-	uint8_t txbuf[FF_SPI_BUF_SIZE] = { 0 };
-	uint8_t rxbuf[FF_SPI_BUF_SIZE] = { 0 };
-	uint32_t txlen = 0;
-	uint16_t sram_addr = (addr | 0x8000);
-	uint16_t sram_len = 0x0000;
+	u8 clear_int[] = {
+		FF_CMD_SRAM_WRITE, (u8)~FF_CMD_SRAM_WRITE,
+		FF_REG_INT_STATUS >> 8, FF_REG_INT_STATUS & 0xff,
+		0, 0, 0xff, 0xff,
+	};
+	u8 read_id[10] = {
+		FF_CMD_SRAM_READ, (u8)~FF_CMD_SRAM_READ,
+		FF_REG_CHIP_ID >> 8, FF_REG_CHIP_ID & 0xff,
+		0, 1,
+	};
+	u8 rx[ARRAY_SIZE(read_id)];
+	int ret;
 
-	memset(txbuf, 0, FF_SPI_BUF_SIZE);
-	memset(rxbuf, 0, FF_SPI_BUF_SIZE);
-	txbuf[txlen++] = (uint8_t)(FF_CMD_SRAM_WRITE);
-	txbuf[txlen++] = (uint8_t)(~FF_CMD_SRAM_WRITE);
-	txbuf[txlen++] = (uint8_t)((sram_addr >> 8) & 0x00FF);
-	txbuf[txlen++] = (uint8_t)(sram_addr & 0x00FF);
-	txbuf[txlen++] = (uint8_t)((sram_len >> 8) & 0x00FF);
-	txbuf[txlen++] = (uint8_t)(sram_len & 0x00FF);
-	txbuf[txlen++] = (uint8_t)((value >> 8) & 0x00FF);
-	txbuf[txlen++] = (uint8_t)(value & 0x00FF);
-	ret = ff_spi_transfer(txbuf, rxbuf, txlen);
-	if (ret < 0) {
-	}
-	return ret;
-}
+	/* I/O voltage */
+	ret = ff_sfr_write(0xfd, 0x0a);
+	if (ret)
+		return ret;
 
-static int ff_sram_read(uint16_t addr, uint16_t *value)
-{
-	int ret = 0;
-	int i = 0;
-	uint8_t txbuf[FF_SPI_BUF_SIZE] = { 0 };
-	uint8_t rxbuf[FF_SPI_BUF_SIZE] = { 0 };
-	uint32_t txlen = 0;
-	uint32_t dp = 0;
-	uint16_t sram_addr = (addr | 0x8000);
-	uint16_t sram_len = (FF_SRAM_CRC_EN) ? 0x0001 : 0x0000;
+	ret = ff_sfr_set(0xfe, 0x7f, 1);
+	if (ret)
+		return ret;
 
-	memset(txbuf, 0, FF_SPI_BUF_SIZE);
-	memset(rxbuf, 0, FF_SPI_BUF_SIZE);
-	txbuf[txlen++] = (uint8_t)(FF_CMD_SRAM_READ);
-	txbuf[txlen++] = (uint8_t)(~FF_CMD_SRAM_READ);
-	txbuf[txlen++] = (uint8_t)((sram_addr >> 8) & 0x00FF);
-	txbuf[txlen++] = (uint8_t)(sram_addr & 0x00FF);
-	txbuf[txlen++] = (uint8_t)((sram_len >> 8) & 0x00FF);
-	txbuf[txlen++] = (uint8_t)(sram_len & 0x00FF);
-	dp = txlen;
-	txlen += ((FF_SRAM_CRC_EN) ? 4 : 2);
+	/* SPI mode */
+	ret = ff_sfr_set(0xc6, 0x01, 4);
+	if (ret)
+		return ret;
 
-	for (i = 0; i < SPI_RETRY_NUMBER; i++) {
-		ret = ff_spi_transfer(txbuf, rxbuf, txlen);
-		if (ret < 0) {
-		} else {
-			if (FF_SRAM_CRC_EN) {
-				uint16_t crc16_calc =
-					ff_crc_calc(&rxbuf[dp], 2);
-				uint16_t crc16_read =
-					(rxbuf[dp + 2] << 8) + rxbuf[dp + 3];
-				if ((crc16_read) &&
-				    (crc16_read != crc16_calc)) {
-					ret = -EIO;
-					continue;
-				}
-			}
-			*value = (rxbuf[dp] << 8) + rxbuf[dp + 1];
-			break;
-		}
-	}
-	return ret;
-}
+	ret = ff_spi_transfer(clear_int, rx, sizeof(clear_int));
+	if (ret)
+		return ret;
 
-static int ff_chip_probe_id(void)
-{
-	int ret = 0;
-	int i = 0;
-	int read_id_retries = 0;
-	uint16_t chip_id = 0xFFFF;
-	uint8_t val = 0xFF;
+	ret = ff_spi_transfer(read_id, rx, sizeof(read_id));
+	if (ret)
+		return ret;
 
-	for (read_id_retries = 0; read_id_retries < 3; read_id_retries++) {
-		ret = fts_power_sequence(1);
-		if (ret < 0) {
-			break;
-		}
+	*id = get_unaligned_be16(&rx[6]);
 
-		/*set io voltage*/
-		for (i = 0; i < 5; i++) {
-			ff_sfr_write(0xFD, 0x0A);
-			ff_sfr_write(0xFE, 0x7F);
-			msleep(1);
-			ff_sfr_read(0xFE, &val);
-			if (0x7F != val) {
-				continue;
-			}
-			break;
-		}
-
-		if (i >= 5) {
-			ret = -EIO;
-			break;
-		}
-
-		/*set spi mode*/
-		for (i = 0; i < 3; i++) {
-			ff_sfr_write(0xC6, 0x01);
-			msleep(4);
-			ff_sfr_read(0xC6, &val);
-			if (0x01 != val) {
-				continue;
-			}
-			break;
-		}
-
-		if (i >= 3) {
-			ret = -EIO;
-			break;
-		}
-
-		/*clear intr*/
-		ff_sram_write((0x3500 / 2 + 0x04), 0xFFFF);
-
-		/*read id*/
-		ff_sram_read((0x3500 / 2 + 0x0B), &chip_id);
-		if ((chip_id & 0xFF00) == 0x9300) {
-			if (g_ff_ctx)
-				g_ff_ctx->chip_id = chip_id;
-			ret = 0;
-			break;
-		} else {
-			ret = fts_power_sequence(0);
-			if (ret < 0) {
-				break;
-			}
-		}
-	}
-	return ret;
-}
-
-int ff_probe_id(void)
-{
-	int ret = 0;
-
-	ret = ff_init_driver();
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev, "ff_init_driver fail, ret=%d\n",
-			ret);
-		goto err_init_driver;
-	}
-	ret = ff_chip_probe_id();
-	if (ret < 0) {
-		dev_err(&ff_ctx->pdev->dev, "probe chip id fail, ret=%d\n",
-			ret);
-		goto err_init_driver;
-	}
-
-	ret = 0;
-err_init_driver:
-	ff_free_driver();
-	return ret;
+	return 0;
 }
