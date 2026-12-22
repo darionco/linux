@@ -29,7 +29,6 @@
 #include <asm/barrier.h>
 
 #include <linux/tee_tkcore.h>
-#include <linux/tee_kernel_lowlevel_api.h>
 
 #include <arm_common/teesmc.h>
 #include <tkcore_version.h>
