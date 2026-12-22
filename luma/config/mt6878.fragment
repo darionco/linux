@@ -63,6 +63,16 @@ CONFIG_VIDEO_IMX766=m
 CONFIG_VIDEO_OV32B40=m
 CONFIG_VIDEO_OV50D40=m
 
+# CPU DVFS through the MCUPM firmware engine, thermal monitoring and
+# throttling through LVTS. Built in: cpufreq and the cooling devices must
+# exist before the root file system is mounted.
+CONFIG_ARM_MEDIATEK_CPUFREQ_HW=y
+CONFIG_MTK_THERMAL=y
+CONFIG_MTK_LVTS_THERMAL=y
+# At a critical trip, power off without user space if it has not done so
+# within 10 s; the default 0 waits for it for ever.
+CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=10000
+
 # Mobile scheduling and crash retention.
 CONFIG_UCLAMP_TASK=y
 CONFIG_UCLAMP_TASK_GROUP=y
