@@ -145,10 +145,6 @@ typedef struct {
 /* Release the WakeLock immediately. */
 #define FF_IOC_WAKELOCK_RELEASE _IO(FF_IOC_MAGIC, 0x0E)
 
-/* set log level */
-#define FF_IOC_SET_LOGLEVEL _IOW(FF_IOC_MAGIC, 0x10, int)
-#define FF_IOC_GET_LOGLEVEL _IOR(FF_IOC_MAGIC, 0x10, int)
-
 /*get feature*/
 #define FF_IOC_GET_FEATURE _IOR(FF_IOC_MAGIC, 0x11, ff_feature_t)
 
