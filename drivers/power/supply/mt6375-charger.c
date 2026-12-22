@@ -7,6 +7,7 @@
  * Author: ShuFan Lee <shufan_lee@richtek.com>
  */
 
+#include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/devm-helpers.h>
 #include <linux/interrupt.h>
@@ -20,6 +21,7 @@
 #include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/string_choices.h>
 #include <linux/workqueue.h>
 
 #define MT6375_REG_CHG_TOP1	0x20
@@ -28,6 +30,7 @@
 #define MT6375_REG_CHG_MIVR	0x23
 #define MT6375_REG_CHG_VCHG	0x25
 #define MT6375_REG_CHG_ICHG	0x26
+#define MT6375_REG_CHG_TMR	0x27
 #define MT6375_REG_CHG_EOC	0x28
 #define MT6375_REG_CHG_WDT	0x2a
 #define MT6375_REG_CHG_STAT	0x34
@@ -42,6 +45,8 @@
 #define MT6375_MIVR_MASK	GENMASK(6, 0)
 #define MT6375_CV_MASK		GENMASK(6, 0)
 #define MT6375_ICHG_MASK	GENMASK(5, 0)
+#define MT6375_CHG_TMR_MASK	GENMASK(5, 4)
+#define MT6375_CHG_TMR_EN	BIT(7)
 #define MT6375_IEOC_MASK	GENMASK(7, 4)
 #define MT6375_TE		BIT(1)
 #define MT6375_WDT_EN		BIT(3)
@@ -671,7 +676,7 @@ static irqreturn_t mt6375_chg_bc12_irq(int irq, void *data)
 
 static int mt6375_chg_init(struct mt6375_chg *chg)
 {
-	unsigned int top2, wdt;
+	unsigned int top2, wdt, tmr;
 	int ret;
 
 	/*
@@ -686,6 +691,14 @@ static int mt6375_chg_init(struct mt6375_chg *chg)
 		!(wdt & MT6375_WDT_EN);
 	if (!chg->protection_ok)
 		dev_warn(chg->dev, "unexpected VBUS OVP or watchdog setting, limiting to 500 mA\n");
+
+	/* Left as the boot loader has set it. The field counts 5 h steps. */
+	if (regmap_read(chg->regmap, MT6375_REG_CHG_TMR, &tmr))
+		dev_warn(chg->dev, "failed to read the charge timer\n");
+	else
+		dev_info(chg->dev, "charge timer %s, %lu h\n",
+			 str_on_off(tmr & MT6375_CHG_TMR_EN),
+			 5 * (FIELD_GET(MT6375_CHG_TMR_MASK, tmr) + 1));
 
 	ret = mt6375_chg_write(chg, MT6375_REG_CHG_VCHG, MT6375_CV_MASK,
 			       &mt6375_cv_range, MT6375_SAFE_CV_UV);
