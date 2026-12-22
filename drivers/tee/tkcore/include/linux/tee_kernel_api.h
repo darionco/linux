@@ -36,7 +36,6 @@
 #define TEEC_MEM_INPUT	0x00000001
 #define TEEC_MEM_OUTPUT	0x00000002
 #define TEEC_MEM_DMABUF	0x00010000
-#define TEEC_MEM_KAPI	0x00020000
 
 #define TEEC_MEM_NONSECURE	0x00040000
 #define TEEC_MEM_NAMEDSHM	0x00080000
@@ -95,13 +94,9 @@
  */
 #define TEEC_InitializeContext tkcore_TEEC_InitializeContext
 #define TEEC_FinalizeContext tkcore_TEEC_FinalizeContext
-#define TEEC_RegisterSharedMemory tkcore_TEEC_RegisterSharedMemory
-#define TEEC_AllocateSharedMemory tkcore_TEEC_AllocateSharedMemory
-#define TEEC_ReleaseSharedMemory tkcore_TEEC_ReleaseSharedMemory
 #define TEEC_OpenSession tkcore_TEEC_OpenSession
 #define TEEC_CloseSession tkcore_TEEC_CloseSession
 #define TEEC_InvokeCommand tkcore_TEEC_InvokeCommand
-#define TEEC_RequestCancellation tkcore_TEEC_RequestCancellation
 
 
 typedef uint32_t TEEC_Result;
@@ -214,13 +209,5 @@ TEEC_Result TEEC_InvokeCommand(struct TEEC_Session *session,
 			uint32_t commandID,
 			struct TEEC_Operation *operation,
 			uint32_t *returnOrigin);
-
-TEEC_Result TEEC_RegisterSharedMemory(struct TEEC_Context *context,
-			struct TEEC_SharedMemory *sharedMem);
-
-TEEC_Result TEEC_AllocateSharedMemory(struct TEEC_Context *context,
-			struct TEEC_SharedMemory *sharedMem);
-
-void TEEC_ReleaseSharedMemory(struct TEEC_SharedMemory *sharedMemory);
 
 #endif
