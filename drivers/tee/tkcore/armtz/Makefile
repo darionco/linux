@@ -18,10 +18,6 @@ else
 TKCORE_ROOT := $(srctree)/drivers/tee/tkcore
 endif
 
-ifneq ($(filter y m, $(CONFIG_TRUSTKERNEL_TEE_RPMB_SUPPORT)),)
-ccflags-y += -DCONFIG_TRUSTKERNEL_TEE_RPMB_SUPPORT
-endif
-
 ccflags-y += \
 	-I$(TKCORE_ROOT)/include/arm_common \
 	-I$(TKCORE_ROOT)/include/linux \

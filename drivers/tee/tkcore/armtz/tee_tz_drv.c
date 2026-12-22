@@ -229,84 +229,6 @@ static void handle_rpc_func_cmd_to_supplicant(struct tee_tz *ptee,
 	}
 }
 
-#if IS_ENABLED(CONFIG_TRUSTKERNEL_TEE_RPMB_SUPPORT)
-
-#include "linux/tee_rpmb.h"
-
-static int check_rpmb_request(struct teesmc_arg *arg)
-{
-	struct teesmc_param *params;
-
-	if (arg->num_params != TEE_RPMB_BUFFER_NUMBER) {
-		arg->ret = TEEC_ERROR_BAD_PARAMETERS;
-		return -1;
-	}
-
-	params = TEESMC_GET_PARAMS(arg);
-
-	if (((params[0].attr & TEESMC_ATTR_TYPE_MASK)
-				!= TEESMC_ATTR_TYPE_MEMREF_INPUT) ||
-			((params[1].attr & TEESMC_ATTR_TYPE_MASK)
-				!= TEESMC_ATTR_TYPE_MEMREF_OUTPUT)) {
-		arg->ret = TEEC_ERROR_BAD_PARAMETERS;
-		return -1;
-	}
-
-	return 0;
-}
-
-static void handle_rpmb_cmd(struct tee_tz *ptee,
-				struct teesmc_arg *arg)
-{
-	uint32_t ret;
-	struct tee_rpc_invoke inv;
-
-	struct teesmc_param *params;
-
-	if (check_rpmb_request(arg) < 0)
-		return;
-
-	params = TEESMC_GET_PARAMS(arg);
-
-	memset(&inv, 0, sizeof(inv));
-	inv.cmd = arg->cmd;
-
-	inv.res = TEEC_ERROR_NOT_IMPLEMENTED;
-
-	/*
-	 * in current TEE's implementation,
-	 * all rpmb parameters are consequently
-	 * placed in ONE piece of shared memory,
-	 * in the following way,
-	 *
-	 * [ rpmb request buffer ] [ rpmb response buffer ]
-	 */
-	inv.nbr_bf = 1;
-	inv.cmds[0].buffer =
-		(void *) (uintptr_t) params[0].u.memref.buf_ptr;
-	inv.cmds[0].type = TEE_RPC_BUFFER;
-	inv.cmds[0].size = params[0].u.memref.size
-		+ params[1].u.memref.size;
-
-	ret = tee_supp_cmd(ptee->tee, TEE_RPC_ICMD_INVOKE,
-			&inv, sizeof(inv));
-
-	if (ret != TEEC_RPC_OK)
-		arg->ret = ret;
-	else
-		arg->ret = inv.res;
-}
-
-#else
-
-static void handle_rpmb_cmd(struct tee_tz *ptee __always_unused,
-				struct teesmc_arg *arg)
-{
-	arg->ret = TEEC_ERROR_NOT_IMPLEMENTED;
-}
-
-#endif
-
 #if IS_ENABLED(CONFIG_TRUSTKERNEL_TEE_FP_SUPPORT)
 
 static void handle_clkmgr_cmd(struct tee_tz *ptee __always_unused,
@@ -352,7 +274,8 @@ static void handle_rpc_func_cmd(struct tee_tz *ptee, unsigned long parg)
 		handle_rpc_func_cmd_wait(arg);
 		break;
 	case TEE_RPC_RPMB_CMD:
-		handle_rpmb_cmd(ptee, arg);
+		/* No RPMB access; the TEE then keeps its state in files */
+		arg->ret = TEEC_ERROR_NOT_IMPLEMENTED;
 		break;
 	case TEE_RPC_CLKMGR_CMD:
 		handle_clkmgr_cmd(ptee, arg);
