@@ -265,14 +265,12 @@ static int tee_log_open(struct inode *inode, struct file *file)
 	static const char ulog_flag_begin[] =
 		"------ beginning of tee\n";
 
-	ulog = kmalloc(
-			sizeof(struct ulog),
-			GFP_KERNEL);
-	if (ulog == NULL)
-		return -ENOMEM;
-
 	if (klog.log_ctl == NULL)
 		return -EIO;
+
+	ulog = kzalloc_obj(*ulog);
+	if (ulog == NULL)
+		return -ENOMEM;
 
 	ulog->tmpbuf = ulog_flag_begin;
 	ulog->klog = &klog;
@@ -381,16 +379,13 @@ static ssize_t teed_version_read(struct file *file, char __user *buf,
 static ssize_t teed_version_write(struct file *filp, const char __user *buf,
 				  size_t count, loff_t *pos)
 {
-	ssize_t r;
-
 	if (count > TEED_VERSION_SIZE)
 		return -ENOMEM;
 
-	r = copy_from_user(teed_version, buf, count);
-	if (r < 0)
-		return r;
+	if (copy_from_user(teed_version, buf, count))
+		return -EFAULT;
 
-	teed_version[count + 1] = '\0';
+	teed_version[count] = '\0';
 
 	return count;
 }
@@ -447,7 +442,7 @@ static int create_entry(struct tee *tee)
 	}
 
 	tee_proc_teed_version = proc_create_data("tkcore_teed_version",
-			0666, tee_proc_dir, &teed_version_ops, (void *) tee);
+			0644, tee_proc_dir, &teed_version_ops, (void *) tee);
 
 	if (tee_proc_teed_version == NULL) {
 		pr_err("proc_create tkcore_teed_version failed\n");
@@ -467,77 +462,21 @@ static irqreturn_t tkcore_log_irq_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-#define LINE_LENGTH	140U
-
-static void kprint_line(const char *logline)
-{
-	(void) logline;
-}
-
+/*
+ * Tell the TEE that its log has been read. Readers of the proc file keep their
+ * own position, so there is nothing to wait for.
+ */
 static void log_rb(struct klog *klog)
 {
-	char *p;
-	uint32_t rseq, wseq;
-
-	const char tail[] = "<...>";
-	char line[LINE_LENGTH + sizeof(tail) + 1];
-
 	union tee_log_ctrl *log_ctl = klog->log_ctl;
-	char *rb = klog->tee_rb;
+	uint32_t wseq = READ_ONCE(log_ctl->info.tee_write_seq);
 
-	strcpy(&line[LINE_LENGTH], tail);
+	if (wseq >= klog->tee_rb_len)
+		klog->overwrite = true;
 
-	rseq = log_ctl->info.tee_read_seq;
-	wseq = READ_ONCE(log_ctl->info.tee_write_seq);
+	WRITE_ONCE(log_ctl->info.tee_read_seq, wseq);
 
-	p = line;
-
-	do {
-		uint32_t copy_len, i, k;
-
-		if (rb_overrun(rseq, wseq, klog->tee_rb_len)) {
-			kprint_line("---- interrupted");
-			rseq = log_ctl->info.tee_read_seq =
-				wseq - klog->tee_rb_len;
-		}
-
-		k = rseq % klog->tee_rb_len;
-
-		copy_len = min(LINE_LENGTH - (uint32_t) (p - line),
-				min(wseq - rseq, klog->tee_rb_len - k));
-
-		for (i = 0; i < copy_len &&
-				rb[k + i] != '\n' && rb[k + i] != '\0';
-				i++, p++) {
-			*p = rb[k + i];
-		}
-
-		rseq += i;
-
-		if (i != copy_len) {
-			/*
-			 * find an '\n' in buffer
-			 * we skip it
-			 */
-			++rseq;
-			*p++ = '\0';
-		}
-
-		if (((i == copy_len) && (p - line == LINE_LENGTH))
-				|| (i != copy_len)) {
-			kprint_line(line);
-			p = line;
-		}
-
-		log_ctl->info.tee_read_seq = rseq;
-
-		wseq = READ_ONCE(log_ctl->info.tee_write_seq);
-		if (wseq >= klog->tee_rb_len)
-			klog->overwrite = true;
-
-		if (rseq == wseq)
-			wake_up_all(&klog->flush_wq);
-	} while (rseq != wseq);
+	wake_up_all(&klog->flush_wq);
 }
 
 static int logd(void *args)
