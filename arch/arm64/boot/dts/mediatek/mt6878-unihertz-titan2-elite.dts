@@ -521,6 +521,7 @@
 };
 
 &u2port {
+	mediatek,bc12;
 	status = "okay";
 };
 
