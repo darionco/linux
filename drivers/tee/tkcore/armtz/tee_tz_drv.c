@@ -41,7 +41,6 @@
 
 #include "asm/io.h"
 #include "tee_mem.h"
-#include "tee_tz_op.h"
 #include "tee_tz_priv.h"
 #include "handle.h"
 #include "smc_abi_helper.h"
