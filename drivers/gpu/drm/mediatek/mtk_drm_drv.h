@@ -11,10 +11,8 @@
 
 #define MAX_CONNECTOR	2
 
-/* MT6878 command-mode TE synchronization; read at module load. */
+/* MT6878 command-mode TE synchronization; read at bind. */
 extern bool mtk_drm_cmd_te_sync;
-/* command mode: asynchronous cursor plane updates allowed */
-extern bool mtk_drm_cmd_async_cursor;
 #define DDP_COMPONENT_DRM_OVL_ADAPTOR (DDP_COMPONENT_ID_MAX + 1)
 #define DDP_COMPONENT_DRM_ID_MAX (DDP_COMPONENT_DRM_OVL_ADAPTOR + 1)
 
