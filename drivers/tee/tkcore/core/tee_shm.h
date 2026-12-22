@@ -32,7 +32,7 @@ void tkcore_shm_free(struct tee_shm *shm);
 
 struct tee_shm *tkcore_shm_get(struct tee_context *ctx,
 		struct TEEC_SharedMemory *c_shm,
-		size_t size, int offset);
+		size_t size, size_t offset);
 void tkcore_shm_put(struct tee_context *ctx, struct tee_shm *shm);
 
 #endif /* __TEE_SHM_H__ */

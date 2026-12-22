@@ -424,7 +424,7 @@ void tee_shm_free_io(struct tee_shm *shm)
 }
 
 static int tee_shm_db_get(struct tee *tee, struct tee_shm *shm, int fd,
-			  size_t size, int offset)
+			  size_t size, size_t offset)
 {
 	struct dma_buf *dma_buf;
 	struct tee_shm *src;
@@ -441,8 +441,8 @@ static int tee_shm_db_get(struct tee *tee, struct tee_shm *shm, int fd,
 	if (src->tee != tee)
 		goto err;
 
-	if (dma_buf->size < size + offset) {
-		pr_err("dma_buf too small %zd < %zd + %d\n",
+	if (offset > dma_buf->size || size > dma_buf->size - offset) {
+		pr_err("dma_buf too small %zu < %zu + %zu\n",
 			dma_buf->size, size, offset);
 		goto err;
 	}
@@ -460,7 +460,7 @@ err:
 
 struct tee_shm *tkcore_shm_get(struct tee_context *ctx,
 				struct TEEC_SharedMemory *c_shm,
-				size_t size, int offset)
+				size_t size, size_t offset)
 {
 	struct tee_shm *shm;
 	struct tee *tee = ctx->tee;
