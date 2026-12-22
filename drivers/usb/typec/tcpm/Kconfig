@@ -46,6 +46,18 @@ config TYPEC_TCPCI_MT6370
 	  This driver can also be built as a module. The module
 	  will be called "tcpci_mt6370".
 
+config TYPEC_TCPCI_MT6375
+	tristate "MediaTek MT6375 Type-C sink driver"
+	depends on MFD_MT6375
+	help
+	  MediaTek MT6375 is a charger PMIC that includes a USB Type-C port
+	  controller. This driver uses it with the Type-C Port Controller
+	  Manager as a 5 V sink without Power Delivery, and lets the charger
+	  draw the current the attached source advertises, up to 3 A.
+
+	  This driver can also be built as a module. The module
+	  will be called "tcpci_mt6375".
+
 config TYPEC_TCPCI_MAXIM
 	tristate "Maxim TCPCI based Type-C chip driver"
 	help
