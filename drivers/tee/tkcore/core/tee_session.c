@@ -89,163 +89,6 @@ static inline int tee_session_is_opened(struct tee_session *sess)
 	return 0;
 }
 
-#if defined(CONFIG_TRUSTKERNEL_TEE_GP_CA_AUTH)
-
-#include <linux/cred.h>
-#include <linux/uidgid.h>
-#include <crypto/hash.h>
-
-static inline uid_t getuid(void)
-{
-	// current_uid() returns struct in newer kernels
-	return __kuid_val(current_uid());
-}
-
-static bool check_group(uint32_t gid_in)
-{
-	kgid_t kgid = { .val = gid_in };
-
-	/* we are find if the given group id is uid */
-	if (gid_in == getuid())
-		return true;
-
-	return in_group_p(kgid);
-}
-
-#define USER_MAGIC			0x52455355U
-#define GROUP_MAGIC			0x30505247U
-#define APPLICATION_MAGIC	0x4C505041U
-
-static int fill_verify_login_info(struct tee_context *ctx,
-				struct tee_cmd *cmd, void *data, uint32_t data_size)
-{
-	int ret;
-
-	struct crypto_shash *alg;
-	struct shash_desc *desc;
-	size_t shash_ctx_size;
-
-	uint32_t method, group;
-	bool has_group = false, has_user = false, has_app = false;
-
-	uint8_t digest[20];
-	uint32_t tmp[2 + 2 + 1], *p = tmp;
-
-	if (data == NULL) {
-		cmd->login_method = TEEC_LOGIN_PUBLIC;
-		memset(cmd->login_identity, 0, sizeof(cmd->login_identity));
-		return 0;
-	}
-
-	if (data_size < sizeof(method))
-		return -EINVAL;
-
-	if (tee_context_copy_from_client(ctx, &method,
-			data, sizeof(method))) {
-		return -EFAULT;
-	}
-
-	cmd->login_method = method;
-
-	if (method == TEEC_LOGIN_PUBLIC) {
-		memset(cmd->login_identity, 0, sizeof(cmd->login_identity));
-		return 0;
-	}
-
-	if (method == TEEC_LOGIN_GROUP || method == TEEC_LOGIN_GROUP_APPLICATION) {
-		if (data_size != sizeof(method) + sizeof(group))
-			return -EINVAL;
-
-		if (tee_context_copy_from_client(ctx, &group,
-				(void *) (((unsigned char *) data) + sizeof(method)),
-				sizeof(group))) {
-			return -EFAULT;
-		}
-
-		if (!check_group(group))
-			return -EPERM;
-
-		has_group = true;
-	}
-
-	has_user = (method == TEEC_LOGIN_USER) ||
-		(method == TEEC_LOGIN_USER_APPLICATION);
-
-	has_app = (method == TEEC_LOGIN_APPLICATION) ||
-			(method == TEEC_LOGIN_USER_APPLICATION) ||
-			(method == TEEC_LOGIN_GROUP_APPLICATION);
-
-	alg = crypto_alloc_shash("sha1", 0, 0);
-	if (IS_ERR(alg)) {
-		pr_err("failed with alloc_shash with %ld\n", PTR_ERR(alg));
-		return PTR_ERR(alg);
-	}
-
-	shash_ctx_size = sizeof(*desc) + crypto_shash_descsize(alg);
-	desc = kmalloc(shash_ctx_size, GFP_KERNEL);
-	if (!desc) {
-		crypto_free_shash(alg);
-		return -ENOMEM;
-	}
-
-	desc->tfm = alg;
-	ret = crypto_shash_init(desc);
-	if (ret)
-		goto out;
-
-	if (has_user) {
-		*p++ = USER_MAGIC;
-		*p++ = (uint32_t) getuid();
-	}
-
-	if (has_group) {
-		*p++ = GROUP_MAGIC;
-		*p++ = group;
-	}
-
-	if (has_app) {
-		*p++ = APPLICATION_MAGIC;
-		ret = crypto_shash_update(desc, current->comm, strlen(current->comm));
-		if (ret)
-			goto out;
-	}
-
-	if (p != tmp) {
-		ret = crypto_shash_update(desc, (uint8_t *) tmp,
-			(size_t) ((uint8_t *) p - (uint8_t *) tmp));
-		if (ret)
-			goto out;
-	}
-
-	ret = crypto_shash_final(desc, digest);
-	if (ret)
-		goto out;
-
-	memcpy(cmd->login_identity, digest, sizeof(cmd->login_identity));
-
-out:
-	kfree(desc);
-	crypto_free_shash(alg);
-
-	return ret;
-}
-
-#else
-
-static int fill_verify_login_info(struct tee_context *ctx,
-				struct tee_cmd *cmd, void *data, uint32_t data_size)
-{
-	(void) data;
-	(void) data_size;
-
-	cmd->login_method = TEEC_LOGIN_PUBLIC;
-	memset(cmd->login_identity, 0, sizeof(cmd->login_identity));
-
-	return 0;
-}
-
-#endif
-
 static int tee_session_open_be(struct tee_session *sess,
 				struct tee_cmd_io *cmd_io)
 {
@@ -267,12 +110,8 @@ static int tee_session_open_be(struct tee_session *sess,
 		goto out;
 	}
 
-	ret = fill_verify_login_info(sess->ctx, &cmd,
-		cmd_io->data, cmd_io->data_size);
-	if (ret) {
-		pr_err("build login identity failed\n");
-		goto out;
-	}
+	/* _init_tee_cmd() cleared the identity that goes with a public login */
+	cmd.login_method = TEEC_LOGIN_PUBLIC;
 
 	ret = tee->ops->open(sess, &cmd);
 	if (ret == 0)
@@ -326,7 +165,6 @@ static int tee_session_close_be(struct tee_session *sess)
 
 	tee = sess->ctx->tee;
 
-
 	ret = tee->ops->close(sess);
 	sess->sessid = 0;
 
@@ -343,7 +181,6 @@ static int tee_session_cancel_be(struct tee_session *sess,
 	WARN_ON(!sess || !sess->ctx || !sess->ctx->tee);
 
 	tee = sess->ctx->tee;
-
 
 	ret = _init_tee_cmd(sess, cmd_io, &cmd);
 	if (ret)
@@ -448,7 +285,6 @@ static long tee_session_internal_ioctl(struct tee_session *sess,
 		break;
 	}
 
-
 	return ret;
 }
 
@@ -517,7 +353,6 @@ int tee_session_close_and_destroy(struct tee_session *sess)
 
 	ctx = sess->ctx;
 	tee = ctx->tee;
-
 
 	if (!tee_session_is_opened(sess))
 		return -EINVAL;
@@ -798,7 +633,6 @@ static void _update_client_tee_cmd(struct tee_session *sess,
 	WARN_ON(!sess->ctx);
 	ctx = sess->ctx;
 
-
 	cmd_io->origin = cmd->origin;
 	cmd_io->err = cmd->err;
 
@@ -915,7 +749,6 @@ static void _release_tee_cmd(struct tee_session *sess, struct tee_cmd *cmd)
 	WARN_ON(!sess->ctx->tee);
 
 	ctx = sess->ctx;
-
 
 	tkcore_shm_free(cmd->uuid);
 

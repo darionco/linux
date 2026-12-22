@@ -626,102 +626,6 @@ static const struct tee_task_cpu_affinity big_core_affinity = {
 	.priv = NULL,
 };
 
-#if IS_ENABLED(CONFIG_TRUSTKERNEL_TEE_LEGACY_CLIENT_DEVICE)
-
-static char *_tee_supp_app_name = "teed";
-
-static int tee_legacy_release(struct inode *inode, struct file *filp)
-{
-	int r;
-	struct tee *tee;
-	struct tee_context *ctx = filp->private_data;
-
-	tee = ctx->tee;
-	r = tee_ctx_common_release(inode, ctx);
-	if (r != 0)
-		return r;
-
-	if (WARN_ON(!tee) || WARN_ON(!(tee->rpc)))
-		return -1;
-
-	if ((atomic_read(&tee->rpc->used) == 1) &&
-			(strncmp(_tee_supp_app_name, current->comm,
-					 strlen(_tee_supp_app_name)) == 0)) {
-		atomic_sub(1, &tee->rpc->used);
-	}
-
-	return 0;
-}
-
-static int tee_legacy_open(struct inode *inode, struct file *filp)
-{
-	int ret;
-	struct tee *tee;
-	struct tee_context *ctx;
-
-	struct miscdevice *misc = (struct miscdevice *) filp->private_data;
-
-	ctx = tee_common_open(inode, misc);
-	if (ctx == NULL)
-		return -1;
-
-	tee = ctx->tee;
-	if (WARN_ON(!tee->rpc)) {
-		ret = -1;
-		goto error;
-	}
-
-	if (!strncmp(_tee_supp_app_name, current->comm,
-				strlen(_tee_supp_app_name))) {
-		if (atomic_add_return(1, &tee->rpc->used) > 1) {
-			ret = -EBUSY;
-			pr_warn("Only one daemon is allowed\n");
-			atomic_sub(1, &tee->rpc->used);
-			goto error;
-		}
-	}
-
-	filp->private_data = ctx;
-	return 0;
-
-error:
-	tee_context_destroy(ctx);
-	return ret;
-}
-
-const struct file_operations tee_admin_fops = {
-	.owner = THIS_MODULE,
-	.read = tee_supp_read,
-	.write = tee_supp_write,
-	.open = tee_legacy_open,
-	.release = tee_legacy_release,
-#ifdef CONFIG_COMPAT
-	.compat_ioctl = tee_compat_ioctl,
-#endif
-	.unlocked_ioctl = tee_ioctl
-};
-
-static struct tee_device_config tee_device_configs[] = {
-	{
-		.name = "tkcoredrv",
-		.fops = &tee_admin_fops,
-		.aff = NULL,
-		.admin = true,
-		.kernel_callable = true,
-		.is_required = NULL
-	},
-    {
-		.name = "tkcore_fp",
-		.fops = &tee_admin_fops,
-		.aff = &big_core_affinity,
-		.admin = false,
-		.kernel_callable = false,
-		.is_required = NULL
-    }
-};
-
-#else
-
 static int tee_supp_release(struct inode *inode, struct file *filp)
 {
 	int r;
@@ -840,8 +744,6 @@ static struct tee_device_config tee_device_configs[] = {
 		.is_required = NULL
 	},
 };
-
-#endif
 
 static void tee_plt_device_release(struct device *dev)
 {
