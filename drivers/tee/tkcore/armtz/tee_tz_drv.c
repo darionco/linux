@@ -847,6 +847,9 @@ static struct tee_shm *tz_alloc(struct tee *tee, size_t size, uint32_t flags)
 		return ERR_PTR(-EFAULT);
 	}
 
+	/* The last user may have been another process */
+	memset(shm->static_shm.kaddr, 0, shm->size_alloc);
+
 	shm->flags = flags;
 	if (ptee->shm_cached)
 		shm->flags |= TEE_SHM_CACHED;

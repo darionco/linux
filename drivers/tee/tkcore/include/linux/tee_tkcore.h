@@ -224,6 +224,8 @@ struct tee_data {
 	uint32_t type;
 	uint32_t type_original;
 	struct TEEC_SharedMemory c_shm[TEEC_CONFIG_PAYLOAD_REF_COUNT];
+	/* sizes of the memory references, as the client asked for them */
+	size_t size[TEEC_CONFIG_PAYLOAD_REF_COUNT];
 	union {
 		struct tee_shm *shm;
 		struct TEEC_Value value;
