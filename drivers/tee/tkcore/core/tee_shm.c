@@ -450,8 +450,7 @@ int tee_shm_alloc_io(struct tee_context *ctx, struct tee_shm_io *shm_io)
 	struct tee *tee = ctx->tee;
 	int ret;
 
-	if (ctx->usr_client)
-		shm_io->fd_shm = 0;
+	shm_io->fd_shm = 0;
 
 	mutex_lock(&tee->lock);
 	shm = tkcore_alloc_shm(tee, shm_io->size, shm_io->flags);
@@ -462,23 +461,14 @@ int tee_shm_alloc_io(struct tee_context *ctx, struct tee_shm_io *shm_io)
 		goto out;
 	}
 
-	if (ctx->usr_client) {
-		ret = tee_static_shm_export(tee, shm, &shm_io->fd_shm);
-		if (ret) {
-			tkcore_shm_free(shm);
-			ret = -ENOMEM;
-			goto out;
-		}
-
-		shm->flags |= TEEC_MEM_DMABUF;
-	} else {
-		/*
-		 * use shm_io.tee_shm to point to shm,
-		 * so that kernel mode TEEC_AllocateSharedMemory()
-		 * could find a reference to struct tee_shm
-		 */
-		shm_io->tee_shm = (void *) shm;
+	ret = tee_static_shm_export(tee, shm, &shm_io->fd_shm);
+	if (ret) {
+		tkcore_shm_free(shm);
+		ret = -ENOMEM;
+		goto out;
 	}
+
+	shm->flags |= TEEC_MEM_DMABUF;
 
 	shm->ctx = ctx;
 	shm->dev = get_device(_DEV(tee));
@@ -611,24 +601,7 @@ struct tee_shm *tkcore_shm_get(struct tee_context *ctx,
 	shm->size_req = size;
 	shm->size_alloc = 0;
 
-	if (c_shm->flags & TEEC_MEM_KAPI) {
-		struct tee_shm *kc_shm = (struct tee_shm *)c_shm->d.ptr;
-
-		if (!kc_shm) {
-			pr_err("kapi fd null\n");
-			ret = -EINVAL;
-			goto err;
-		}
-		shm->static_shm.paddr = kc_shm->static_shm.paddr;
-
-		if (kc_shm->size_alloc < size + offset) {
-			pr_err("kapi buff too small %zd < %zd + %d\n",
-				kc_shm->size_alloc, size, offset);
-			ret = -EINVAL;
-			goto err;
-		}
-
-	} else if (c_shm->d.fd) {
+	if (c_shm->d.fd) {
 		ret = tee_shm_db_get(tee, shm,
 			c_shm->d.fd, c_shm->flags, size, offset);
 		if (ret)
