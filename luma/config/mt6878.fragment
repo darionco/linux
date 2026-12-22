@@ -24,8 +24,14 @@ CONFIG_NVMEM_REBOOT_MODE=y
 CONFIG_SCSI_UFS_MEDIATEK=y
 # fastboot/adb gadget on the mtu3 controller.
 CONFIG_USB_MTU3_GADGET=y
-# Early console until the mediatek-drm display stack lands.
-CONFIG_DRM_SIMPLEDRM=m
+# Display before the root filesystem mounts, and the built-in panel
+# refresh driver below calls simpledrm frame/vblank notifier and
+# backlight helpers, so DRM, simpledrm and the backlight core must be
+# built in (the arm64 defconfig keeps them modules; that is fine for
+# every other Luma family, but vmlinux cannot link against modules).
+CONFIG_DRM=y
+CONFIG_DRM_SIMPLEDRM=y
+CONFIG_BACKLIGHT_CLASS_DEVICE=y
 
 # PMICs: MT6375 charger, MT6369 regulator, MT6363 keys.
 CONFIG_MFD_MT6375=y
