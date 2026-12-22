@@ -599,7 +599,8 @@ static int _init_tee_cmd(struct tee_session *sess, struct tee_cmd_io *cmd_io,
 
 			break;
 		default:
-			WARN_ON(1);
+			pr_err("type is invalid (type %02x)\n", type);
+			goto out;
 		}
 
 		param->type |= (type << (idx * 4));
@@ -791,7 +792,8 @@ static void _release_tee_cmd(struct tee_session *sess, struct tee_cmd *cmd)
 				tkcore_shm_put(ctx, shm);
 			break;
 		default:
-			WARN_ON(1);
+			/* refused by _init_tee_cmd() */
+			break;
 		}
 	}
 

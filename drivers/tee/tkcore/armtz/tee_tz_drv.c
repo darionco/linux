@@ -833,7 +833,7 @@ static struct tee_shm *tz_alloc(struct tee *tee, size_t size, uint32_t flags)
 
 	shm->static_shm.paddr = tkcore_shm_pool_alloc(tee->dev, ptee->shm_pool,
 						shm->size_alloc, ALLOC_ALIGN);
-	if (WARN_ON(!shm->static_shm.paddr)) {
+	if (!shm->static_shm.paddr) {
 		devm_kfree(tee->dev, shm);
 		return ERR_PTR(-ENOMEM);
 	}
