@@ -27,6 +27,16 @@
 		serial0 = &uart0;
 	};
 
+	firmware {
+		trustkernel {
+			compatible = "trustkernel,tkcore";
+			/* The TEE drives SPI1, the fingerprint reader's bus */
+			clocks = <&pericfg_ao CLK_PERAOP_SPI1_B>;
+			clock-names = "spi1";
+			memory-region = <&tkcore_shm>;
+			trustkernel,log-uart = <&uart0>;
+		};
+	};
 
 	vibrator {
 		compatible = "regulator-haptic";
@@ -287,6 +297,12 @@
 					regulator-max-microvolt = <2000000>;
 					regulator-enable-ramp-delay = <680>;
 				};
+
+				mt6369_vfp: vfp {
+					regulator-name = "mt6369_vfp";
+					regulator-min-microvolt = <3000000>;
+					regulator-max-microvolt = <3000000>;
+				};
 			};
 		};
 	};
@@ -297,6 +313,18 @@
 		reg = <0x1401a000 0x100>, <0x14001000 0x100>, <0x14002000 0x100>;
 		interrupts = <GIC_SPI 328 IRQ_TYPE_LEVEL_HIGH 0>;	/* DSI0: TE */
 		reset-gpios = <&pio 90 GPIO_ACTIVE_HIGH>;	/* VTDR6130A reset */
+	};
+
+	/* The sensor itself is on SPI1, which belongs to the TEE */
+	focaltech_fp {
+		compatible = "focaltech,focaltech_fp";
+		interrupts-extended = <&pio 18 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-0 = <&ff_reset_high>;
+		pinctrl-1 = <&ff_reset_low>;
+		pinctrl-2 = <&ff_irq>;
+		pinctrl-names = "ff_pins_reset_high", "ff_pins_reset_low",
+				"ff_pins_irq_as_int";
+		vdd-supply = <&mt6369_vfp>;
 	};
 
 	spi3: spi@11013000 {
@@ -440,6 +468,31 @@
 			pinmux = <0x2a00>, <0x2b00>, <0x2c00>, <0x2d00>;
 			input-enable;
 			bias-pull-down;
+		};
+	};
+
+	ff_reset_high: ff-reset-high-pins {
+		pins-reset {
+			pinmux = <0x100>;	/* GPIO1 */
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	ff_reset_low: ff-reset-low-pins {
+		pins-reset {
+			pinmux = <0x100>;	/* GPIO1 */
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	ff_irq: ff-irq-pins {
+		pins-irq {
+			pinmux = <0x1200>;	/* GPIO18 */
+			slew-rate = <0>;
+			bias-pull-up;
+			input-enable;
 		};
 	};
 
