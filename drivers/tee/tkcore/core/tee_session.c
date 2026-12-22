@@ -521,8 +521,8 @@ static int _init_tee_cmd(struct tee_session *sess, struct tee_cmd_io *cmd_io,
 	cmd->param.type_original = op.paramTypes;
 
 	for (idx = 0; idx < TEEC_CONFIG_PAYLOAD_REF_COUNT; ++idx) {
-		uint32_t offset = 0;
-		uint32_t size = 0;
+		size_t offset = 0;
+		size_t size = 0;
 		int type = TEEC_PARAM_TYPE_GET(op.paramTypes, idx);
 
 		switch (type) {
@@ -563,11 +563,11 @@ static int _init_tee_cmd(struct tee_session *sess, struct tee_cmd_io *cmd_io,
 			} else { /* for PARTIAL, check the size */
 				offset = op.params[idx].memref.offset;
 				size = op.params[idx].memref.size;
-				if (param->c_shm[idx].size < size + offset) {
-					pr_err(
-						"A PARTIAL parameter is bigger than the parent %zd < %d + %d\n",
-						param->c_shm[idx].size, size,
-						offset);
+				if (offset > param->c_shm[idx].size ||
+				    size > param->c_shm[idx].size - offset) {
+					pr_err("A PARTIAL parameter is bigger than the parent %zu < %zu + %zu\n",
+					       param->c_shm[idx].size, size,
+					       offset);
 					goto out;
 				}
 			}
@@ -627,7 +627,7 @@ static void _update_client_tee_cmd(struct tee_session *sess,
 	int idx;
 	struct tee_context *ctx;
 	struct TEEC_Operation tmp_op;
-	int offset = 0;
+	size_t offset = 0;
 	size_t size_new;
 	struct TEEC_SharedMemory *parent;
 
@@ -721,8 +721,8 @@ static void _update_client_tee_cmd(struct tee_session *sess,
 			 * copy back data to the user buffer
 			 */
 			if (is_mapped_temp(cmd->param.params[idx].shm->flags)) {
-				if (parent->buffer &&
-					offset + size_new <= parent->size) {
+				if (parent->buffer && offset <= parent->size &&
+				    size_new <= parent->size - offset) {
 					if (tee_copy_to_user(ctx,
 						parent->buffer + offset,
 						cmd->param.params[idx].shm
