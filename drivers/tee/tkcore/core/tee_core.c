@@ -282,6 +282,7 @@ static int tee_do_shm_alloc(struct tee_context *ctx,
 	}
 
 	if ((k_shm.buffer != NULL) || (k_shm.fd_shm != 0) ||
+		(k_shm.flags & ~tee->shm_flags) ||
 		((k_shm.flags & tee->shm_flags) == 0) ||
 		(k_shm.registered != 0)) {
 		pr_err(
