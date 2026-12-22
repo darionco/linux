@@ -29,7 +29,10 @@
 
 #define MT6375_IRQ_PWR_RDY	0
 #define MT6375_IRQ_DETACH	1
+#define MT6375_IRQ_VBUS_OV	8
+#define MT6375_IRQ_WDT		23
 #define MT6375_IRQ_BC12_DN	31
+#define MT6375_IRQ_PD_EVT	120
 
 /*
  * The PMU bank also holds the system buck, LDO, BATFET and ship-mode
@@ -64,9 +67,17 @@ static const struct resource mt6375_chg_resources[] = {
 	DEFINE_RES_IRQ_NAMED(MT6375_IRQ_PWR_RDY, "pwr-rdy"),
 	DEFINE_RES_IRQ_NAMED(MT6375_IRQ_DETACH, "detach"),
 	DEFINE_RES_IRQ_NAMED(MT6375_IRQ_BC12_DN, "bc12-dn"),
+	DEFINE_RES_IRQ_NAMED(MT6375_IRQ_VBUS_OV, "vbus-ov"),
+	DEFINE_RES_IRQ_NAMED(MT6375_IRQ_WDT, "wdt"),
+};
+
+static const struct resource mt6375_tcpc_resources[] = {
+	DEFINE_RES_IRQ_NAMED(MT6375_IRQ_PD_EVT, "pd-evt"),
 };
 
 static const struct mfd_cell mt6375_devs[] = {
+	MFD_CELL_OF("mt6375-tcpc", mt6375_tcpc_resources, NULL, 0, 0,
+		    "mediatek,mt6375-tcpc"),
 	MFD_CELL_OF("mt6375-charger", mt6375_chg_resources, NULL, 0, 0,
 		    "mediatek,mt6375-charger"),
 };
