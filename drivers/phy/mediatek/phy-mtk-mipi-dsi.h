@@ -35,8 +35,6 @@ struct mtk_mipi_tx {
 	struct clk_hw pll_hw;
 	/* the PLL runs as the boot loader set it up (MT6878) */
 	bool pll_from_boot;
-	/* lane impedance codes as found at the first power on (MT6878) */
-	u32 *rt_code_boot;
 };
 
 struct mtk_mipi_tx *mtk_mipi_tx_from_clk_hw(struct clk_hw *hw);

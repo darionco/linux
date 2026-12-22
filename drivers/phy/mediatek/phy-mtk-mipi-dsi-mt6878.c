@@ -7,7 +7,7 @@
  * and the PLL is a sigma-delta PLL running at half the lane bit rate, with
  * the post divider as the only divider in use.
  *
- * Register offsets, values and the power up sequence follow the MediaTek
+ * Register offsets, values and the power up sequence follow the
  * MediaTek downstream driver for this PHY (mtk_mipi_tx.c, "N4" generation),
  * Copyright (c) 2021 MediaTek Inc.
  *
@@ -56,15 +56,6 @@
  */
 #define MIPITX_CK_CKMODE_EN	0x0320
 #define RG_DSI_CK_CKMODE_EN		BIT(0)
-/*
- * HS termination impedance codes in each lane block (D2, D0, CK, D1, D3
- * and the second clock lane CK1 at 0x700): RT_CODE P / N at +0x00 / +0x08,
- * RT_DEM_CODE P / N at +0xc4 / +0xc8
- */
-static const u16 mt6878_rt_blocks[] = { 0x100, 0x200, 0x300, 0x400, 0x500, 0x700 };
-static const u8 mt6878_rt_words[] = { 0x00, 0x08, 0xc4, 0xc8 };
-#define MT6878_RT_CODES	(ARRAY_SIZE(mt6878_rt_blocks) * ARRAY_SIZE(mt6878_rt_words))
-
 /* the LP receivers on the D0 and D1 lane blocks */
 #define LPRX0_LN_SEL_D0		0
 #define LPRX1_LN_SEL_D1		5
@@ -91,30 +82,6 @@ static bool mtk_mipi_tx_pll_reprogram(struct mtk_mipi_tx *mipi_tx)
 	return of_property_read_bool(mipi_tx->dev->of_node,
 				     "mediatek,dsi-pll-reprogram");
 }
-
-/*
- * On by default: a PLL found off at prepare is programmed for the requested
- * rate the mediatek,dsi-pll-reprogram property claims. After a system sleep
- * with vcore
- * off the PLL is off at resume; failing the prepare then fails the DSI PHY
- * power on, the display resume blocks and the tasks are never thawed.
- * 0 restores the old behaviour (prepare fails with -ENODEV unless
- * mediatek,dsi-pll-reprogram is set).
- */
-/*
- * Off by default (not needed for the picture): write the lane impedance
- * codes found at the first power on back at every power on, after the
- * PLL. A sleep with vcore off changed one LSB of the D2 code.
- */
-static bool mt6878_rt_code_restore;
-module_param(mt6878_rt_code_restore, bool, 0644);
-MODULE_PARM_DESC(mt6878_rt_code_restore,
-		 "MT6878: write the lane impedance codes of the first power on back at every power on, after the PLL (default 0)");
-
-static bool mt6878_pll_program_off = true;
-module_param(mt6878_pll_program_off, bool, 0444);
-MODULE_PARM_DESC(mt6878_pll_program_off,
-		 "MT6878: program the DSI PLL when it is found off, even without mediatek,dsi-pll-reprogram (default 1)");
 
 static bool mtk_mipi_tx_pll_running(struct mtk_mipi_tx *mipi_tx)
 {
@@ -171,7 +138,7 @@ static int mtk_mipi_tx_pll_program(struct mtk_mipi_tx *mipi_tx)
 		return -EINVAL;
 	}
 
-	dev_info(mipi_tx->dev, "programming the PLL for %lu bps\n", rate);
+	dev_dbg(mipi_tx->dev, "programming the PLL for %lu bps\n", rate);
 
 	/*
 	 * Only the values the MediaTek downstream driver uses below 2.5 Gbps are known;
@@ -215,6 +182,12 @@ static void mtk_mipi_tx_pll_power_down(struct mtk_mipi_tx *mipi_tx)
 	writel(LANE_CON_BG_OFF, base + MIPITX_LANE_CON);
 }
 
+/*
+ * A PLL found off is always programmed: after a system sleep with vcore off
+ * it is, and failing here would fail the display resume. A running one is
+ * kept, unless mediatek,dsi-pll-reprogram asks for the rate of the DSI
+ * controller.
+ */
 static int mtk_mipi_tx_pll_prepare(struct clk_hw *hw)
 {
 	struct mtk_mipi_tx *mipi_tx = mtk_mipi_tx_from_clk_hw(hw);
@@ -234,14 +207,6 @@ static int mtk_mipi_tx_pll_prepare(struct clk_hw *hw)
 		}
 
 		mtk_mipi_tx_pll_power_down(mipi_tx);
-	} else if (!mtk_mipi_tx_pll_reprogram(mipi_tx)) {
-		if (!mt6878_pll_program_off) {
-			dev_err(mipi_tx->dev,
-				"PLL is off and reprogramming is disabled (mediatek,dsi-pll-reprogram)\n");
-			return -ENODEV;
-		}
-		dev_info_once(mipi_tx->dev,
-			      "PLL found off, programming it (mediatek,dsi-pll-reprogram not set)\n");
 	}
 
 	mipi_tx->pll_from_boot = false;
@@ -305,17 +270,6 @@ static void mtk_mipi_tx_lane_config(struct phy *phy)
 	void __iomem *base = mipi_tx->regs;
 	u32 ck = readl(base + MIPITX_CK_CKMODE_EN);
 	u32 sel = readl(base + MIPITX_PHY_SEL0);
-	unsigned int i, j, n = 0;
-
-	/* the first power on comes before any sleep: the boot loader's codes */
-	if (!mipi_tx->rt_code_boot) {
-		mipi_tx->rt_code_boot = devm_kcalloc(mipi_tx->dev, MT6878_RT_CODES,
-						     sizeof(u32), GFP_KERNEL);
-		for (i = 0; mipi_tx->rt_code_boot && i < ARRAY_SIZE(mt6878_rt_blocks); i++)
-			for (j = 0; j < ARRAY_SIZE(mt6878_rt_words); j++)
-				mipi_tx->rt_code_boot[n++] =
-					readl(base + mt6878_rt_blocks[i] + mt6878_rt_words[j]);
-	}
 
 	mtk_phy_set_bits(base + MIPITX_CK_CKMODE_EN, RG_DSI_CK_CKMODE_EN);
 	mtk_phy_update_field(base + MIPITX_PHY_SEL0, RG_MIPI_TX_LPRX0_LN_SEL,
@@ -334,25 +288,6 @@ static void mtk_mipi_tx_lane_config(struct phy *phy)
  */
 static void mtk_mipi_tx_power_on_signal(struct phy *phy)
 {
-	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(phy);
-	void __iomem *base = mipi_tx->regs;
-	unsigned int i, j, n = 0, changed = 0;
-	void __iomem *reg;
-
-	/* after the PLL, see mt6878_rt_code_restore */
-	if (!READ_ONCE(mt6878_rt_code_restore) || !mipi_tx->rt_code_boot)
-		return;
-	for (i = 0; i < ARRAY_SIZE(mt6878_rt_blocks); i++) {
-		for (j = 0; j < ARRAY_SIZE(mt6878_rt_words); j++, n++) {
-			reg = base + mt6878_rt_blocks[i] + mt6878_rt_words[j];
-			if (readl(reg) == mipi_tx->rt_code_boot[n])
-				continue;
-			writel(mipi_tx->rt_code_boot[n], reg);
-			changed++;
-		}
-	}
-	dev_dbg(mipi_tx->dev, "impedance codes: %u of %zu written back\n",
-		changed, MT6878_RT_CODES);
 }
 
 static void mtk_mipi_tx_power_off_signal(struct phy *phy)
