@@ -17,9 +17,7 @@
 
 #include "ff_core.h"
 #include "ff_spi.h"
-#if IS_ENABLED(CONFIG_TRUSTKERNEL_TEE_SUPPORT)
-#include "linux/tee_fp.h"
-#endif
+#include <linux/tee_fp.h>
 
 /*****************************************************************************
 * Private constant and macro definitions using #define
@@ -54,7 +52,6 @@ static struct kobject *focaltech_kobj = NULL;
 /*****************************************************************************
 * Global variable or extern global variabls/functions
 *****************************************************************************/
-#if IS_ENABLED(CONFIG_TRUSTKERNEL_TEE_SUPPORT)
 static struct mt_chip_conf ff_mt_chip_conf = {
     .setuptime    = 30,
     .holdtime     = 30,
@@ -94,57 +91,6 @@ static int ff_spi_transfer(uint8_t *tx_buf, uint8_t *rx_buf, uint32_t len)
     FF_LOGV("'%s' leave.", __func__);
     return ret;
 }
-#endif
-
-#if !IS_ENABLED(CONFIG_TRUSTKERNEL_TEE_SUPPORT)
-static int ff_spi_transfer(uint8_t *tx_buf, uint8_t *rx_buf, uint32_t len)
-{
-    int ret = 0;
-    ff_context_t *ff_ctx = g_ff_ctx;
-    struct spi_message msg;
-    struct spi_transfer xfer = { 0 };
-    uint8_t *kernel_tx_buf = NULL;
-    uint8_t *kernel_rx_buf = NULL;
-
-    if ((!ff_ctx) || (!(ff_ctx->spi)) || (!tx_buf) || (!rx_buf) || (!len)) {
-        FF_LOGE("ff_ctx/spi/tx_buf/rx_buf/len(%d) is null", len);
-        return -ENODATA;
-    }
-
-    kernel_tx_buf = kzalloc(FF_SPI_BUF_SIZE, GFP_KERNEL);
-    kernel_rx_buf = kzalloc(FF_SPI_BUF_SIZE, GFP_KERNEL);
-    if ((!kernel_tx_buf) || (!kernel_rx_buf)) {
-        FF_LOGE("failed to allocate memory for kernel_tx/rx_buf");
-        ret = -ENOMEM;
-        goto err_spi_transfer;
-    }
-
-    memcpy(kernel_tx_buf, tx_buf, len);
-    xfer.tx_buf = kernel_tx_buf;
-    xfer.rx_buf = kernel_rx_buf;
-    xfer.len    = len;
-    spi_message_init(&msg);
-    spi_message_add_tail(&xfer, &msg);
-    ret = spi_sync(ff_ctx->spi, &msg);
-    if (ret) {
-        FF_LOGE("spi_sync fail,ret:%d", ret);
-    }
-    memcpy(rx_buf, kernel_rx_buf, len);
-
-err_spi_transfer:
-    if (kernel_tx_buf) {
-        kfree(kernel_tx_buf);
-        kernel_tx_buf = NULL;
-    }
-
-    if (kernel_rx_buf) {
-        kfree(kernel_rx_buf);
-        kernel_rx_buf = NULL;
-    }
-    return ret;
-}
-#endif
-
 /*prize added by durunshen,ATA test,start*/
 static ssize_t chip_status_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {

@@ -21,8 +21,6 @@
 /*****************************************************************************
 * Included header files
 *****************************************************************************/
-#include <linux/spi/spi.h>
-#include <linux/miscdevice.h>
 #include "ff_log.h"
 #include "ff_core.h"
 
@@ -33,7 +31,6 @@
 /*****************************************************************************
 * Private enumerations, structures and unions using typedef
 *****************************************************************************/
-#if IS_ENABLED(CONFIG_TRUSTKERNEL_TEE_SUPPORT)
 enum spi_cpol {
     SPI_CPOL_0,
     SPI_CPOL_1
@@ -125,24 +122,10 @@ struct mt_chip_conf {
     enum spi_ulthigh ulthigh;
     enum spi_tckdly tckdly;
 };
-#endif
-
-struct ff_spi_context {
-    struct spi_device *spi;
-    struct miscdevice mdev;
-    struct mutex bus_lock;
-    u8 *bus_tx_buf;
-    u8 *bus_rx_buf;
-    bool b_misc;
-};
 
 /*****************************************************************************
 * Global variable or extern global variabls/functions
 *****************************************************************************/
-#ifdef CONFIG_FINGERPRINT_FOCALTECH_SPI_SUPPORT
-int ff_spi_init(void);
-void ff_spi_exit(void);
-#endif
 int ff_probe_id(void);
 
 #endif /* __FF_SPI_H__ */

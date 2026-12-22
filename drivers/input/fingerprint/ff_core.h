@@ -115,7 +115,6 @@ typedef struct {
     struct class *ff_class;
     struct platform_device *pdev;
     struct device *fp_dev;
-    struct spi_device *spi;
     struct fasync_struct *async_queue;
     struct input_dev *input;
     struct work_struct event_work;
