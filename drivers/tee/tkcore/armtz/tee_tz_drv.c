@@ -15,6 +15,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/arm_ffa.h>
+#include <linux/cpu.h>
 #include <linux/errno.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -22,6 +23,7 @@
 #include <linux/io.h>
 #include <linux/delay.h>
 #include <linux/slab.h>
+#include <linux/smp.h>
 #include <linux/init.h>
 
 #include <linux/of.h>
@@ -86,6 +88,48 @@ int tkcore_invoke(struct tee_tz *ptee, uint32_t fid,
 	tee_resp->a2 = data.data2;
 	tee_resp->a3 = data.data3;
 	return 0;
+}
+
+struct tkcore_setup_call {
+	struct tee_tz *ptee;
+	uint32_t fid;
+	unsigned long a1, a2, a3;
+	struct invoke_tee_response *resp;
+};
+
+static int tkcore_setup_call_fn(void *data)
+{
+	struct tkcore_setup_call *call = data;
+
+	return tkcore_invoke(call->ptee, call->fid, call->a1, call->a2,
+			     call->a3, 0, call->resp);
+}
+
+/*
+ * The calls that set the TEE up do not go through run_tee_task(), so the TEE
+ * cannot ask for another CPU. Make them on a big one.
+ */
+static int tkcore_setup_call(struct tee_tz *ptee, uint32_t fid,
+			     unsigned long a1, unsigned long a2,
+			     unsigned long a3, struct invoke_tee_response *resp)
+{
+	struct tkcore_setup_call call = {
+		.ptee = ptee,
+		.fid = fid,
+		.a1 = a1,
+		.a2 = a2,
+		.a3 = a3,
+		.resp = resp,
+	};
+	int cpu, ret;
+
+	cpus_read_lock();
+	cpu = tee_online_big_cpu();
+	ret = cpu < 0 ? cpu : smp_call_on_cpu(cpu, tkcore_setup_call_fn,
+					      &call, false);
+	cpus_read_unlock();
+
+	return ret;
 }
 
 static void handle_rpc_func_cmd_wait_queue(struct tee_tz *ptee,
@@ -911,8 +955,8 @@ static unsigned long register_shared_mem(struct tee_tz *ptee,
 	int r;
 	struct invoke_tee_response tee_resp;
 
-	r = tkcore_invoke(ptee, TEE_SMC(TKCORE_FASTCALL_ADD_SHM),
-			  shm_base_pa, length, cacheable, 0, &tee_resp);
+	r = tkcore_setup_call(ptee, TEE_SMC(TKCORE_FASTCALL_ADD_SHM),
+			      shm_base_pa, length, cacheable, &tee_resp);
 	if (r)
 		return r;
 
@@ -926,8 +970,8 @@ static unsigned long register_log_buffer(struct tee_tz *ptee,
 	int r;
 	struct invoke_tee_response tee_resp;
 
-	r = tkcore_invoke(ptee, TEE_SMC(TKCORE_FASTCALL_SET_LOG_BUFFER),
-			  log_buf_pa, length, cacheable, 0, &tee_resp);
+	r = tkcore_setup_call(ptee, TEE_SMC(TKCORE_FASTCALL_SET_LOG_BUFFER),
+			      log_buf_pa, length, cacheable, &tee_resp);
 	if (r) {
 		pr_err("setup tee log buffer failed with 0x%x\n", r);
 		return r;
@@ -942,8 +986,8 @@ static int retrieve_tos_revision(struct tee_tz *ptee,
 	int r;
 	struct invoke_tee_response tee_resp;
 
-	r = tkcore_invoke(ptee, TEE_SMC(CALL_GET_OS_REVISION),
-			  0, 0, 0, 0, &tee_resp);
+	r = tkcore_setup_call(ptee, TEE_SMC(CALL_GET_OS_REVISION),
+			      0, 0, 0, &tee_resp);
 	if (r)
 		return r;
 
