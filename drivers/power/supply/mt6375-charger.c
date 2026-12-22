@@ -819,6 +819,7 @@ static struct platform_driver mt6375_chg_driver = {
 		.name = "mt6375-charger",
 		.of_match_table = mt6375_chg_of_match,
 		.pm = pm_sleep_ptr(&mt6375_chg_pm_ops),
+		.suppress_bind_attrs = true,
 	},
 	.probe = mt6375_chg_probe,
 };
