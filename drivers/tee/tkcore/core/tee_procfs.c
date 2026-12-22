@@ -37,6 +37,8 @@
 #include "tee_core_priv.h"
 
 #define TEE_LOG_TIMEOUT_MS	(500)
+/* The log thread is woken after every call; this is only a safety net */
+#define TEE_LOG_IDLE_MS		(30 * MSEC_PER_SEC)
 
 struct proc_dir_entry *tee_proc_dir;
 
@@ -494,7 +496,7 @@ static int logd(void *args)
 		if (wait_event_interruptible_timeout(klog->wq,
 			log_ctl->info.tee_read_seq !=
 			READ_ONCE(log_ctl->info.tee_write_seq),
-			msecs_to_jiffies(TEE_LOG_TIMEOUT_MS)) <= 0) {
+			msecs_to_jiffies(TEE_LOG_IDLE_MS)) <= 0) {
 			/*
 			 * interrupted /
 			 * timeout and condition
