@@ -46,9 +46,7 @@
 
 #include "ff_log.h"
 #include "ff_core.h"
-#if defined(CONFIG_FINGERPRINT_FOCALTECH_SPI_SUPPORT) || defined(CONFIG_TRUSTKERNEL_TEE_SUPPORT)
 #include "ff_spi.h"
-#endif
 
 #ifdef CONFIG_FINGERPRINT_FOCALTECH_ARCH_MTK
 #if IS_ENABLED(CONFIG_DRM_MEDIATEK_V2)
@@ -111,11 +109,6 @@ ff_context_t *g_ff_ctx;
 /* Log level can be runtime configurable by 'FF_IOC_SYNC_CONFIG'. */
 ff_log_level_t g_ff_log_level = (ff_log_level_t)(__FF_EARLY_LOG_LEVEL);
 
-
-// #ifdef CONFIG_FINGERPRINT_FOCALTECH_SPICLK_SUPPORT
-extern void mt_spi_enable_master_clk(struct spi_device *spidev);
-extern void mt_spi_disable_master_clk(struct spi_device *spidev);
-// #endif
 
 /*****************************************************************************
 * Static function prototypes
@@ -271,37 +264,6 @@ static int ff_power_on(ff_context_t *ff_ctx, bool on)
     return ret;
 }
 
-static int ff_set_spiclk(ff_context_t *ff_ctx, bool enable)
-{
-    FF_LOGI("'%s' enter.", __func__);
-	
-	if(enable){
-		FF_LOGI("'%s' mt_spi_enable_master_clk  enter.", __func__);
-		mt_spi_enable_master_clk(ff_ctx->spi);
-	}
-	else{
-		FF_LOGI("'%s' mt_spi_disable_master_clk enter.", __func__);
-		mt_spi_disable_master_clk(ff_ctx->spi);
-	}
-
-		
-// #ifdef CONFIG_FINGERPRINT_FOCALTECH_SPICLK_SUPPORT
-    // if (ff_ctx && ff_ctx->b_spiclk && ff_ctx->spi) {
-        // FF_LOGI("set spi clock:%d->%d", ff_ctx->b_spiclk_enabled, enable);
-        // if (!ff_ctx->b_spiclk_enabled && enable) {
-            // mt_spi_enable_master_clk(ff_ctx->spi);
-            // ff_ctx->b_spiclk_enabled = true;
-        // } else if (ff_ctx->b_spiclk_enabled && !enable) {
-            // mt_spi_disable_master_clk(ff_ctx->spi);
-            // ff_ctx->b_spiclk_enabled = false;
-        // }
-    // } else
-        // FF_LOGW("spi clock setting isn't supported");
-// #endif
-    FF_LOGI("'%s' leave.", __func__);
-    return 0;
-}
-
 static int ff_register_input(ff_context_t *ff_ctx)
 {
     int ret = 0;
@@ -377,13 +339,6 @@ static int ff_ctl_init_driver(ff_context_t *ff_ctx)
         }
     }
 
-    /* Enable SPI clock. */
-    ret = ff_set_spiclk(ff_ctx, 1);
-    if (ret < 0) {
-        FF_LOGE("enable spi clock fails");
-        goto err_enable_spiclk;
-    }
-
     if (ff_ctx->b_screen_onoff_event) {
         ret = fts_notifier_callback_init(ff_ctx);
         if (ret) {
@@ -395,11 +350,6 @@ static int ff_ctl_init_driver(ff_context_t *ff_ctx)
     FF_LOGD("'%s' leave.", __func__);
     return 0;
 
-err_enable_spiclk:
-    if (ff_ctx->b_gesture_support) {
-        input_unregister_device(ff_ctx->input);
-        ff_ctx->input = NULL;
-    }
 err_register_input:
     if (ff_ctx->irq_num > 0) {
         disable_irq_wake(ff_ctx->irq_num);
@@ -444,11 +394,6 @@ static int ff_ctl_free_driver(ff_context_t *ff_ctx)
     if (ff_ctx->b_screen_onoff_event) {
         fts_notifier_callback_exit(ff_ctx);
     }
-
-    /* Disable SPI clock. */
-    ret = ff_set_spiclk(ff_ctx, 0);
-    if (ret < 0)
-        FF_LOGE("disable spi clock fails");
 
     /* De-initialize the input subsystem. */
     if (ff_ctx->input) {
@@ -659,11 +604,8 @@ static long ff_ctl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
         ret = ff_set_irq(ff_ctx, 0);
         break;
     case FF_IOC_ENABLE_SPI_CLK:
-        ret = ff_set_spiclk(ff_ctx, 1);
-        break;
     case FF_IOC_DISABLE_SPI_CLK:
-        ret = ff_set_spiclk(ff_ctx, 0);
-        break;
+        return -EOPNOTSUPP;
     case FF_IOC_ENABLE_POWER:
         ret = ff_power_on(ff_ctx, 1);
         break;
@@ -847,25 +789,10 @@ int ff_init_driver(void)
         goto err_init_power;
     }
 
-    /* Enable SPI clock. */
-    ret = ff_set_spiclk(ff_ctx, 1);
-    if (ret < 0) {
-        FF_LOGD("enable spi clock fails");
-        goto err_enable_spiclk;
-    }
-
     ff_ctx->b_driver_inited = true;
     FF_LOGD("'%s' leave.", __func__);
     return 0;
 
-err_enable_spiclk:
-    if (!ff_ctx->b_power_always_on) {
-        if (ff_ctx->b_use_regulator && ff_ctx->ff_vdd)
-            regulator_put(ff_ctx->ff_vdd);
-        if (!ff_ctx->b_use_regulator && !ff_ctx->b_use_pinctrl) {
-            if (gpio_is_valid(ff_ctx->vdd_gpio)) gpio_free(ff_ctx->vdd_gpio);
-        }
-    }
 err_init_power:
     if (ff_ctx->b_use_pinctrl && ff_ctx->pinctrl) {
         devm_pinctrl_put(ff_ctx->pinctrl);
@@ -893,11 +820,6 @@ int ff_free_driver(void)
         FF_LOGE("ff_ctx is null, or driver has not initialized");
         return -EINVAL;
     }
-
-    /* Disable SPI clock. */
-    ret = ff_set_spiclk(ff_ctx, 0);
-    if (ret < 0)
-        FF_LOGE("disable spi clock fails");
 
     /*free power pin*/
     if (!ff_ctx->b_power_always_on) {
@@ -1676,11 +1598,7 @@ static int ff_probe(struct platform_device *pdev)
     ff_ctx->spi_clk_hz = 0;
     ff_ctx->b_screen_onoff_event = true;
     ff_ctx->b_screen_on = true;
-// #ifdef CONFIG_FINGERPRINT_FOCALTECH_SPICLK_SUPPORT
-    ff_ctx->b_spiclk = true;
-// #else
-    // ff_ctx->b_spiclk = false;
-// #endif
+    ff_ctx->b_spiclk = false;
 
     /*parse dts*/
     ff_parse_dt(&pdev->dev, ff_ctx);
@@ -1808,28 +1726,6 @@ static int ff_remove(struct platform_device *pdev)
     return 0;
 }
 
-#ifdef CONFIG_PM
-static int nvt_ts_pm_suspend(struct device *dev)
-{
-	int ret;
-    // /* Disable SPI clock. */
-    ret = ff_set_spiclk(g_ff_ctx, 0);
-    if (ret < 0)
-        FF_LOGE("disable spi clock fails");
-	return 0;
-}
-/* Spinel code for OSPINEL-486 by zhangyd22 at 2023/7/10 start */
-static int nvt_ts_pm_resume(struct device *dev)
-{
-	return 0;
-}
-/* Spinel code for OSPINEL-486 by zhangyd22 at 2023/7/10 start */
-static const struct dev_pm_ops nvt_ts_dev_pm_ops = {
-	.suspend = nvt_ts_pm_suspend,
-	.resume = nvt_ts_pm_resume,
-};
-#endif
-
 static const struct of_device_id ff_dt_match[] = {
     {.compatible = "focaltech,fp", },
     {},
@@ -1841,9 +1737,6 @@ static struct platform_driver ff_driver = {
         .name = FF_DRV_NAME,
         .owner = THIS_MODULE,
         .of_match_table = of_match_ptr(ff_dt_match),
-#ifdef CONFIG_PM
-  		.pm = &nvt_ts_dev_pm_ops,
-#endif		
     },
     .probe = ff_probe,
     .remove = ff_remove,
@@ -1860,23 +1753,6 @@ static int __init ff_driver_init(void)
         return ret;
     }
 
-#ifdef CONFIG_FINGERPRINT_FOCALTECH_SPI_SUPPORT
-    ret = ff_spi_init();
-    if (ret < 0) {
-        FF_LOGE("ff spi driver init failed!");
-        platform_driver_unregister(&ff_driver);
-        return ret;
-    }
-
-#if IS_ENABLED(CONFIG_MICROTRUST_TEE_SUPPORT)
-    if (g_ff_ctx && g_ff_ctx->b_read_chipid && (g_ff_ctx->probe_id_ret < 0)) {
-        FF_LOGE("ff spi driver probe id failed!");
-        platform_driver_unregister(&ff_driver);
-        ff_spi_exit();
-        ret = g_ff_ctx->probe_id_ret;
-    }
-#endif
-#endif
     FF_LOGI("'%s' leave.", __func__);
     return ret;
 }
@@ -1885,10 +1761,6 @@ static void __exit ff_driver_exit(void)
 {
     FF_LOGI("'%s' enter.", __func__);
     platform_driver_unregister(&ff_driver);
-
-#ifdef CONFIG_FINGERPRINT_FOCALTECH_SPI_SUPPORT
-    ff_spi_exit();
-#endif
     FF_LOGI("'%s' leave.", __func__);
 }
 
