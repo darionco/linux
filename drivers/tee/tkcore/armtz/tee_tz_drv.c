@@ -28,7 +28,10 @@
 
 #include <linux/of.h>
 #include <linux/of_irq.h>
+#include <linux/of_platform.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 
 #include <linux/tee_tkcore.h>
 #include <linux/tee_ioc.h>
@@ -1271,6 +1274,42 @@ static void tkcore_put_node(void *np)
 	of_node_put(np);
 }
 
+static void tkcore_put_log_uart(void *data)
+{
+	struct device *uart = data;
+
+	pm_runtime_put(uart);
+	put_device(uart);
+}
+
+/*
+ * The TEE prints to a UART that Linux owns, and waits for it. When Linux has
+ * gated its clocks, the CPU never returns from the TEE. Keep it running.
+ */
+static int tkcore_hold_log_uart(struct device *dev, struct device_node *np)
+{
+	struct device_node *uart_np __free(device_node) =
+		of_parse_phandle(np, "trustkernel,log-uart", 0);
+	struct platform_device *uart;
+	int rc;
+
+	if (!uart_np)
+		return 0;
+
+	uart = of_find_device_by_node(uart_np);
+	if (!uart)
+		return -EPROBE_DEFER;
+
+	/* runtime PM stays disabled until the UART driver has probed */
+	rc = pm_runtime_resume_and_get(&uart->dev);
+	if (rc < 0) {
+		put_device(&uart->dev);
+		return rc == -EACCES ? -EPROBE_DEFER : rc;
+	}
+
+	return devm_add_action_or_reset(dev, tkcore_put_log_uart, &uart->dev);
+}
+
 static int tkcore_ffa_probe(struct ffa_device *ffa_dev)
 {
 	int rc;
@@ -1287,6 +1326,12 @@ static int tkcore_ffa_probe(struct ffa_device *ffa_dev)
 
 	if (!of_device_is_available(np))
 		return -ENODEV;
+
+	/* Before the first call into the TEE */
+	rc = tkcore_hold_log_uart(&ffa_dev->dev, np);
+	if (rc)
+		return dev_err_probe(&ffa_dev->dev, rc,
+				     "cannot keep the log UART running\n");
 
 	rc = tee_tz_new(&ffa_dev->dev, np, ffa_dev->id, &tee);
 	if (rc != 0)
