@@ -190,40 +190,58 @@ ssize_t tee_supp_read(struct file *filp, char __user *buffer,
 	return len;
 }
 
-/* Translate virtual address of caller into physical address */
-static int tee_supp_translate(struct tee_rpc_invoke *reply)
+/* Turn an address in one of our buffers into what the TEE understands */
+static int tee_supp_translate_buffer(struct tee *tee, struct tee_rpc_cmd *cmd)
 {
-	uint32_t i;
-	int ret = 0;
+	unsigned long addr = (unsigned long) cmd->buffer;
+	struct vm_area_struct *vma;
+	struct tee_shm *shm;
+	size_t offset;
+	int ret = -EINVAL;
 
 	mmap_read_lock(current->mm);
 
-	for (i = 0; i < reply->nbr_bf; i++) {
-		struct tee_rpc_cmd *cmd = &reply->cmds[i];
-		struct vm_area_struct *vma;
-		struct tee_shm *shm;
-
-		if (cmd->type != TEE_RPC_BUFFER || cmd->buffer == NULL)
-			continue;
-
-		vma = find_vma(current->mm, (unsigned long) cmd->buffer);
-		if (vma == NULL)
-			continue;
-
-		shm = vma->vm_private_data;
-		if (shm == NULL) {
-			pr_err("Invalid vma->vm_private_data [%s:%d:%d]\n",
-			       current->comm, current->tgid, current->pid);
-			ret = -EINVAL;
-			break;
-		}
-
-		cmd->buffer = (void *) (unsigned long) shm->static_shm.paddr;
+	vma = vma_lookup(current->mm, addr);
+	shm = vma ? tee_shm_from_vma(vma, addr, &offset) : NULL;
+	if (shm && shm->tee == tee && offset < shm->size_alloc &&
+	    cmd->size <= shm->size_alloc - offset) {
+		cmd->buffer = (void *) (unsigned long)
+			(shm->static_shm.paddr + offset);
+		ret = 0;
 	}
 
 	mmap_read_unlock(current->mm);
 
 	return ret;
+}
+
+/*
+ * Check the reply against the request, which tells what is a buffer. The
+ * helper leaves the address out when it does not hand over a new buffer.
+ */
+static int tee_supp_translate(struct tee *tee, struct tee_rpc_invoke *reply)
+{
+	const struct tee_rpc_invoke *request = &tee->rpc->request;
+	uint32_t i;
+	int ret;
+
+	for (i = 0; i < request->nbr_bf; i++) {
+		struct tee_rpc_cmd *cmd = &reply->cmds[i];
+		uint32_t type = request->cmds[i].type;
+
+		if (!(type & TEE_RPC_BUFFER)) {
+			cmd->buffer = NULL;
+		} else if (type != TEE_RPC_BUFFER) {
+			/* a named buffer; the TEE keeps the one it has */
+			cmd->buffer = request->cmds[i].buffer;
+		} else if (cmd->buffer) {
+			ret = tee_supp_translate_buffer(tee, cmd);
+			if (ret)
+				return ret;
+		}
+	}
+
+	return 0;
 }
 
 ssize_t tee_supp_write(struct file *filp, const char __user *buffer,
@@ -251,7 +269,7 @@ ssize_t tee_supp_write(struct file *filp, const char __user *buffer,
 		return -EINVAL;
 
 	if (!ret)
-		ret = tee_supp_translate(&reply);
+		ret = tee_supp_translate(ctx->tee, &reply);
 
 	if (!ret)
 		rpc->reply = reply;

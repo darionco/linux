@@ -25,6 +25,11 @@ struct tee;
 int tee_shm_alloc_io(struct tee_context *ctx, struct tee_shm_io *shm_io);
 void tee_shm_free_io(struct tee_shm *shm);
 
+struct vm_area_struct;
+
+struct tee_shm *tee_shm_from_vma(struct vm_area_struct *vma,
+				 unsigned long addr, size_t *offset);
+
 int tee_shm_fd_for_rpc(struct tee_context *ctx, struct tee_shm_io *shm_io);
 
 struct tee_shm *tkcore_alloc_shm(struct tee *tee, size_t size, uint32_t flags);

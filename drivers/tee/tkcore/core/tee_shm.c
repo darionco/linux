@@ -96,6 +96,25 @@ static void __tee_shm_dma_buf_release(struct dma_buf *dmabuf)
 	tee_shm_free_io(shm);
 }
 
+/* Marks the mappings of our buffers */
+static const struct vm_operations_struct tee_shm_vm_ops = { };
+
+/*
+ * The buffer behind an address in a mapping, and the offset into it, or NULL
+ * when the mapping is something else. The caller holds the mmap lock.
+ */
+struct tee_shm *tee_shm_from_vma(struct vm_area_struct *vma,
+				 unsigned long addr, size_t *offset)
+{
+	/* a private mapping may have been copied */
+	if (vma->vm_ops != &tee_shm_vm_ops || !(vma->vm_flags & VM_SHARED))
+		return NULL;
+
+	*offset = addr - vma->vm_start + (vma->vm_pgoff << PAGE_SHIFT);
+
+	return vma->vm_private_data;
+}
+
 static int __tee_shm_dma_buf_mmap(struct dma_buf *dmabuf,
 				  struct vm_area_struct *vma)
 {
@@ -105,7 +124,7 @@ static int __tee_shm_dma_buf_mmap(struct dma_buf *dmabuf,
 	pgprot_t prot;
 	unsigned long pfn;
 
-	pfn = shm->static_shm.paddr >> PAGE_SHIFT;
+	pfn = (shm->static_shm.paddr >> PAGE_SHIFT) + vma->vm_pgoff;
 
 	if (shm->flags & TEE_SHM_CACHED)
 		prot = vma->vm_page_prot;
@@ -114,8 +133,10 @@ static int __tee_shm_dma_buf_mmap(struct dma_buf *dmabuf,
 
 	ret =
 		remap_pfn_range(vma, vma->vm_start, pfn, size, prot);
-	if (!ret)
+	if (!ret) {
 		vma->vm_private_data = (void *)shm;
+		vma->vm_ops = &tee_shm_vm_ops;
+	}
 
 	return ret;
 }
