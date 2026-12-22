@@ -28,6 +28,7 @@
 #include <linux/uaccess.h>
 #include <asm-generic/ioctl.h>
 #include <linux/sched.h>
+#include <linux/sched/topology.h>
 
 #ifdef CONFIG_COMPAT
 #include <linux/compat.h>
@@ -56,13 +57,24 @@ static_assert(TEE_QUERY_DRV_FEATURE_IOC == 0x800474b7);
 
 static uint32_t nsdrv_feature_flags;
 
-bool __attribute__((weak)) plat_cpu_is_big(int cpu)
+/* The CPUs with the highest capacity */
+static bool tee_cpu_is_big(int cpu)
 {
-	(void) cpu;
-	return true;
+	return arch_scale_cpu_capacity(cpu) == SCHED_CAPACITY_SCALE;
 }
 
-int __attribute__((weak)) plat_tee_init(void) { return 0; }
+/* The caller holds cpus_read_lock() */
+int tee_online_big_cpu(void)
+{
+	int cpu;
+
+	for_each_online_cpu(cpu)
+		if (tee_cpu_is_big(cpu))
+			return cpu;
+
+	return -ENODEV;
+}
+EXPORT_SYMBOL(tee_online_big_cpu);
 
 void *tee_map_cached_shm(unsigned long pa, size_t len)
 {
@@ -600,7 +612,7 @@ static bool big_core_affinity_need_bind_cpu(void *priv)
 static bool big_core_affinity_match_cpu(void *priv, int cpu)
 {
 	(void) priv;
-	return plat_cpu_is_big(cpu);
+	return tee_cpu_is_big(cpu);
 }
 
 static int big_core_affinity_get_candidate_cpu(void *priv)
@@ -613,7 +625,7 @@ static int big_core_affinity_get_candidate_cpu(void *priv)
 		return candidate_cpu;
 
 	for_each_possible_cpu(cpu) {
-		if (plat_cpu_is_big(cpu)) {
+		if (tee_cpu_is_big(cpu)) {
 			candidate_cpu = cpu;
 			pr_info("tkcore: candidate big cpu set to %d\n", candidate_cpu);
 			break;
@@ -966,7 +978,6 @@ static int __init tee_core_init(void)
 	spin_lock_init(&tee_idr_lock);
 	idr_init(&tee_idr);
 
-	plat_tee_init();
 	return 0;
 }
 

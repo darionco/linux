@@ -260,6 +260,8 @@ int tee_core_del(struct tee *tee);
 
 int __tee_get(struct tee *tee);
 
+int tee_online_big_cpu(void);
+
 struct tee *tee_core_alloc(struct device *dev, char *name, int id,
 			const struct tee_ops *ops, size_t len);
 int tee_core_free(struct tee *tee);

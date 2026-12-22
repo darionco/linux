@@ -79,10 +79,6 @@ static void __attribute__((unused)) tee_peridev_exit(void) { }
 
 #endif
 
-int plat_tee_init(void);
-
-bool plat_cpu_is_big(int cpu);
-
 int plat_register_spi_clk(void);
 
 #endif
