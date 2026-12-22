@@ -477,7 +477,8 @@ struct tee_shm *tkcore_shm_get(struct tee_context *ctx,
 	shm->ctx = ctx;
 	shm->tee = tee;
 	shm->dev = _DEV(tee);
-	shm->flags = c_shm->flags | TEE_SHM_MEMREF;
+	/* the flags of the client say nothing about this object */
+	shm->flags = TEE_SHM_MEMREF;
 	shm->size_req = size;
 	shm->size_alloc = 0;
 
