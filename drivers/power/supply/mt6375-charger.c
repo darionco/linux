@@ -15,6 +15,9 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
+#include <linux/pm_wakeirq.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/workqueue.h>
@@ -403,6 +406,10 @@ static void mt6375_chg_temp_work(struct work_struct *work)
 	unsigned long delay = MT6375_TEMP_POLL;
 	int temp, health, ret;
 
+	/* The gauge must not be read while the system goes to sleep. */
+	if (!READ_ONCE(chg->online))
+		return;
+
 	/* With two batteries it is not clear which of them is charging. */
 	power_supply_for_each_psy(&battery, mt6375_chg_battery_temp);
 	known = battery.count == 1;
@@ -609,6 +616,9 @@ static irqreturn_t mt6375_chg_attach_irq(int irq, void *data)
 {
 	struct mt6375_chg *chg = data;
 
+	/* End or abort a system sleep, see mt6375_chg_suspend(). */
+	pm_wakeup_hard_event(chg->dev);
+
 	/* The next source may be weaker: drop to 500 mA before anything else. */
 	mutex_lock(&chg->lock);
 	chg->typec_ua = 0;
@@ -723,6 +733,7 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 	chg->health = POWER_SUPPLY_HEALTH_GOOD;
 	chg->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 	chg->boot_port = true;
+	platform_set_drvdata(pdev, chg);
 
 	chg->regmap = dev_get_regmap(dev->parent, NULL);
 	if (!chg->regmap)
@@ -763,9 +774,39 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 					     irqs[i].name);
 	}
 
+	irq = platform_get_irq_byname(pdev, "pwr-rdy");
+	if (irq < 0)
+		return irq;
+	ret = devm_device_init_wakeup(dev);
+	if (ret)
+		return ret;
+	ret = devm_pm_set_wake_irq(dev, irq);
+	if (ret)
+		return ret;
+
 	mod_delayed_work(system_dfl_wq, &chg->attach_work, 0);
 	return 0;
 }
+
+/*
+ * The battery temperature and the source are only watched while the system
+ * runs. Ask the chip, as an interrupt may not have been handled yet. A source
+ * that comes later wakes the system through the pwr-rdy interrupt.
+ */
+static int mt6375_chg_suspend(struct device *dev)
+{
+	struct mt6375_chg *chg = dev_get_drvdata(dev);
+	unsigned int stat;
+	int ret;
+
+	ret = regmap_read(chg->regmap, MT6375_REG_CHG_STAT0, &stat);
+	if (ret)
+		return ret;
+
+	return stat & MT6375_PWR_RDY ? -EBUSY : 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mt6375_chg_pm_ops, mt6375_chg_suspend, NULL);
 
 static const struct of_device_id mt6375_chg_of_match[] = {
 	{ .compatible = "mediatek,mt6375-charger" },
@@ -777,6 +818,7 @@ static struct platform_driver mt6375_chg_driver = {
 	.driver = {
 		.name = "mt6375-charger",
 		.of_match_table = mt6375_chg_of_match,
+		.pm = pm_sleep_ptr(&mt6375_chg_pm_ops),
 	},
 	.probe = mt6375_chg_probe,
 };
