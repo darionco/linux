@@ -807,25 +807,8 @@ static int tz_close(struct tee_session *sess)
 	return ret;
 }
 
-static int alloc_sgt(struct tee_shm *shm)
-{
-	unsigned long pfn;
-	struct page *page;
-
-	pfn = shm->static_shm.paddr >> PAGE_SHIFT;
-
-	page = pfn_to_page(pfn);
-	if (IS_ERR_OR_NULL(page))
-		return -EFAULT;
-
-	/* Only one piece of contiguous physical memory */
-	return sg_alloc_table_from_pages(&shm->static_shm.sgt, &page,
-					1, 0, shm->size_alloc, GFP_KERNEL);
-}
-
 static struct tee_shm *tz_alloc(struct tee *tee, size_t size, uint32_t flags)
 {
-	int ret;
 	struct tee_shm *shm = NULL;
 	struct tee_tz *ptee;
 	size_t size_aligned;
@@ -864,14 +847,6 @@ static struct tee_shm *tz_alloc(struct tee *tee, size_t size, uint32_t flags)
 		return ERR_PTR(-EFAULT);
 	}
 
-	ret = alloc_sgt(shm);
-	if (WARN_ON(ret)) {
-		tkcore_shm_pool_free(tee->dev,
-			ptee->shm_pool, shm->static_shm.paddr, NULL);
-		devm_kfree(tee->dev, shm);
-		return ERR_PTR(ret);
-	}
-
 	shm->flags = flags;
 	if (ptee->shm_cached)
 		shm->flags |= TEE_SHM_CACHED;
@@ -894,11 +869,8 @@ static void tz_free(struct tee_shm *shm)
 
 	ret = tkcore_shm_pool_free(tee->dev, ptee->shm_pool,
 		shm->static_shm.paddr, &size);
-	if (!ret) {
-		sg_free_table(&shm->static_shm.sgt);
+	if (!ret)
 		devm_kfree(tee->dev, shm);
-		shm = NULL;
-	}
 }
 
 static int tz_shm_inc_ref(struct tee_shm *shm)
