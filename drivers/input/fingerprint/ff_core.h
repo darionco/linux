@@ -160,6 +160,7 @@ typedef struct {
 *****************************************************************************/
 extern ff_context_t *g_ff_ctx;
 
+int ff_chip_read_id(u16 *id);
 int ff_init_driver(void);
 int ff_free_driver(void);
 int fts_power_sequence(bool power_on);
