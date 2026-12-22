@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/mediatek,mt6375.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6375 charger PMIC
+
+maintainers:
+  - Dario Segura <darionco.dev@gmail.com>
+
+description:
+  The MT6375 combines a switching charger for a single cell battery, BC1.2
+  charger detection and a USB Type-C port controller. The node describes the
+  PMU register bank at I2C address 0x34, which also collects the interrupts of
+  all blocks on one line. The port controller answers at the fixed address
+  0x4e on the same bus.
+
+properties:
+  compatible:
+    const: mediatek,mt6375
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  charger:
+    type: object
+    $ref: /schemas/power/supply/power-supply.yaml#
+    description: The switching charger and its BC1.2 detection.
+
+    properties:
+      compatible:
+        const: mediatek,mt6375-charger
+
+    required:
+      - compatible
+
+    unevaluatedProperties: false
+
+  tcpc:
+    type: object
+    description: The USB Type-C port controller.
+
+    properties:
+      compatible:
+        const: mediatek,mt6375-tcpc
+
+      mediatek,charger:
+        $ref: /schemas/types.yaml#/definitions/phandle
+        description:
+          The charger that draws from VBUS of this port. Its input current
+          limit has to follow the current the attached source advertises.
+
+      connector:
+        type: object
+        $ref: /schemas/connector/usb-connector.yaml#
+        unevaluatedProperties: false
+
+    required:
+      - compatible
+      - mediatek,charger
+      - connector
+
+    additionalProperties: false
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        pmic@34 {
+            compatible = "mediatek,mt6375";
+            reg = <0x34>;
+            interrupts-extended = <&pio 15 IRQ_TYPE_LEVEL_LOW>;
+
+            mt6375_chg: charger {
+                compatible = "mediatek,mt6375-charger";
+            };
+
+            tcpc {
+                compatible = "mediatek,mt6375-tcpc";
+                mediatek,charger = <&mt6375_chg>;
+
+                connector {
+                    compatible = "usb-c-connector";
+                    power-role = "sink";
+                    data-role = "device";
+                    pd-disable;
+                    typec-power-opmode = "default";
+                };
+            };
+        };
+    };
+...
