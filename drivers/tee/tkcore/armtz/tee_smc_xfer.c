@@ -474,7 +474,7 @@ void run_tee_task(struct tee_tz *ptee,
 				bool may_give_up)
 {
 	/* NOTE!!! we remove the e_lock_teez(ptee) here !!!! */
-	unsigned long orig_a0 = (unsigned long) tee_req_resp->a0;
+	const struct invoke_tee_response req = *tee_req_resp;
 	unsigned long deadline = jiffies + 3 * HZ;
 
 	for (;;) {
@@ -484,7 +484,7 @@ void run_tee_task(struct tee_tz *ptee,
 			if (may_give_up && time_after_eq(jiffies, deadline))
 				break;
 			waiters_enqueue(&tee_task_ctl);
-			tee_req_resp->a0 = orig_a0;
+			*tee_req_resp = req;
 		} else {
 			if (!TEESMC_RETURN_IS_RPC(tee_req_resp->a0))
 				waiters_dequeue(&tee_task_ctl);
