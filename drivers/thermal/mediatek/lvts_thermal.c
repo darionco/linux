@@ -911,6 +911,19 @@ static int lvts_calibration_init(struct device *dev, struct lvts_ctrl *lvts_ctrl
 	int i, ret;
 	u32 gt;
 
+	if (!efuse_calibration) {
+		/*
+		 * A controller left running by the firmware converts with
+		 * the calibration count it already holds in EDATA, see
+		 * lvts_ctrl_fw_init(); keeping the zeroed array is enough.
+		 */
+		if (lvts_data->fw_configured)
+			return 0;
+
+		dev_err(dev, "no efuse calibration data\n");
+		return -ENODATA;
+	}
+
 	/* A zero value for gt means that device has invalid efuse data */
 	gt = (((u32 *)efuse_calibration)[0] >> lvts_data->gt_calib_bit_offset) & 0xff;
 
@@ -994,13 +1007,15 @@ static int lvts_calibration_read(struct device *dev, struct lvts_domain *lvts_td
 static int lvts_golden_temp_init(struct device *dev, u8 *calib,
 				 const struct lvts_data *lvts_data)
 {
-	u32 gt;
+	u32 gt = 0;
 
 	/*
 	 * The golden temp information is contained in the first 32-bit
-	 * word  of efuse data at a specific bit offset.
+	 * word  of efuse data at a specific bit offset. Controllers left
+	 * running by the firmware convert without it (see below).
 	 */
-	gt = (((u32 *)calib)[0] >> lvts_data->gt_calib_bit_offset) & 0xff;
+	if (calib)
+		gt = (((u32 *)calib)[0] >> lvts_data->gt_calib_bit_offset) & 0xff;
 
 	/* A zero value for gt means that device has invalid efuse data */
 	if (gt && gt < LVTS_GOLDEN_TEMP_MAX)
@@ -1026,8 +1041,19 @@ static int lvts_ctrl_init(struct device *dev, struct lvts_domain *lvts_td,
 	 * Create the calibration bytes stream from efuse data
 	 */
 	ret = lvts_calibration_read(dev, lvts_td, lvts_data);
-	if (ret)
-		return ret;
+	if (ret) {
+		if (!lvts_td->fw_configured)
+			return ret;
+
+		/*
+		 * The efuse copy the boot loader passed is missing: log it
+		 * once and convert with the values it left in the
+		 * controllers instead, the sensors stay usable.
+		 */
+		dev_warn(dev, "no efuse copy from the boot loader, using the calibration values it programmed\n");
+		lvts_td->calib = NULL;
+		lvts_td->calib_len = 0;
+	}
 
 	ret = lvts_golden_temp_init(dev, lvts_td->calib, lvts_data);
 	if (ret)
@@ -1502,9 +1528,18 @@ static void lvts_ctrl_fw_init(struct device *dev, struct lvts_ctrl *lvts_ctrl,
 		 */
 		edata = readl(lvts_edata[i]) & GENMASK(20, 0);
 		if (edata && edata != calib) {
-			dev_warn(dev, "sensor %d: firmware calibration %u, efuse %u; using the firmware one\n",
-				 lvts_sensor->dt_id, edata, calib);
+			/* Without the efuse copy there is nothing to compare */
+			if (calib)
+				dev_warn(dev, "sensor %d: firmware calibration %u, efuse %u; using the firmware one\n",
+					 lvts_sensor->dt_id, edata, calib);
 			calib = edata;
+		}
+
+		if (!calib) {
+			dev_warn(dev, "sensor %d: no calibration in the efuse or the controller, skipped\n",
+				 lvts_sensor->dt_id);
+			lvts_ctrl->valid_sensor_mask &= ~BIT(i);
+			continue;
 		}
 
 		lvts_sensor->coeff = lvts_data->ops->lvts_sensor_coeff(calib);
