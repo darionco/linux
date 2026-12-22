@@ -22,7 +22,6 @@
 #include <linux/mm.h>
 #include <linux/sched.h>
 #include <linux/device.h>
-#include <linux/version.h>
 
 #include <linux/tee_tkcore.h>
 #include "tee_shm.h"
@@ -181,9 +180,7 @@ ssize_t tee_supp_write(struct file *filp, const char __user *buffer,
 	struct tee_rpc *rpc;
 	struct task_struct *task = current;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
 	bool mmap_locked = false;
-#endif
 
 	(void) task;
 
@@ -243,12 +240,10 @@ ssize_t tee_supp_write(struct file *filp, const char __user *buffer,
 			struct tee_shm *shm;
 			struct vm_area_struct *vma;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
 			if (!mmap_locked) {
 				mmap_read_lock(current->mm);
 				mmap_locked = true;
 			}
-#endif
 			vma = find_vma(current->mm, (unsigned long) buffer);
 			if (vma == NULL)
 				continue;
@@ -282,10 +277,8 @@ ssize_t tee_supp_write(struct file *filp, const char __user *buffer,
 	ret = length;
 
 out:
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
 	if (mmap_locked)
 		mmap_read_unlock(current->mm);
-#endif
 	return ret;
 }
 

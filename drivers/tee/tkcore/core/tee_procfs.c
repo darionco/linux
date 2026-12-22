@@ -25,7 +25,6 @@
 #include <linux/jiffies.h>
 #include <linux/kthread.h>
 #include <linux/slab.h>
-#include <linux/version.h>
 
 #include <asm/barrier.h>
 
@@ -39,12 +38,6 @@
 #include "tee_core_priv.h"
 
 #define TEE_LOG_TIMEOUT_MS	(500)
-/*
- * Jelly Star: don't copy the TEE's log into the kernel log. The fingerprint TA logs at debug
- * level and fills the kernel log within a second; the TEE log stays readable in
- * /proc/tkcore/tkcore_log.
- */
-/* #define ENABLE_PRINTK_TEE_LOG */
 
 struct proc_dir_entry *tee_proc_dir;
 
@@ -304,19 +297,11 @@ int tee_log_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 6, 0)
-static const struct file_operations log_tee_ops = {
-	.read = tee_log_read,
-	.open = tee_log_open,
-	.release = tee_log_release,
-};
-#else
 static const struct proc_ops log_tee_ops = {
 	.proc_read = tee_log_read,
 	.proc_open = tee_log_open,
 	.proc_release = tee_log_release,
 };
-#endif
 
 static ssize_t copy_to_user_str(char __user *buf, ssize_t count, loff_t *pos,
 				const char *version)
@@ -354,11 +339,7 @@ static ssize_t tee_version_read(struct file *file, char __user *buf,
 	if (buf == NULL || pos == NULL)
 		return -EINVAL;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0)
-	tee = (struct tee *) PDE_DATA(file_inode(file));
-#else
 	tee = (struct tee *) pde_data(file_inode(file));
-#endif
 	if (WARN_ON(!tee))
 		return -EINVAL;
 
@@ -369,15 +350,9 @@ static ssize_t tee_version_read(struct file *file, char __user *buf,
 	return copy_to_user_str(buf, count, pos, tee_version);
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 6, 0)
-static const struct file_operations tee_version_ops = {
-	.read = tee_version_read,
-};
-#else
 static const struct proc_ops tee_version_ops = {
 	.proc_read = tee_version_read,
 };
-#endif
 
 static ssize_t drv_version_read(struct file *file, char __user *buf,
 				size_t count, loff_t *pos)
@@ -388,15 +363,9 @@ static ssize_t drv_version_read(struct file *file, char __user *buf,
 	return copy_to_user_str(buf, count, pos, tkcore_nsdrv_version);
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 6, 0)
-static const struct file_operations drv_version_ops = {
-	.read = drv_version_read,
-};
-#else
 static const struct proc_ops drv_version_ops = {
 	.proc_read = drv_version_read,
 };
-#endif
 
 #define TEED_VERSION_SIZE 256
 char teed_version[TEED_VERSION_SIZE + 1] = "unknown\n";
@@ -427,17 +396,10 @@ static ssize_t teed_version_write(struct file *filp, const char __user *buf,
 	return count;
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 6, 0)
-static const struct file_operations teed_version_ops = {
-	.read = teed_version_read,
-	.write = teed_version_write,
-};
-#else
 static const struct proc_ops teed_version_ops = {
 	.proc_read = teed_version_read,
 	.proc_write = teed_version_write,
 };
-#endif
 
 static void remove_entry(void)
 {
@@ -510,11 +472,7 @@ static irqreturn_t tkcore_log_irq_handler(int irq, void *dev_id)
 
 static void kprint_line(const char *logline)
 {
-#if defined(ENABLE_PRINTK_TEE_LOG)
-	pr_info("%s\n", logline);
-#else
 	(void) logline;
-#endif
 }
 
 static void log_rb(struct klog *klog)
