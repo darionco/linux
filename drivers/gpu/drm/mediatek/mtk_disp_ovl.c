@@ -222,8 +222,6 @@ struct mtk_disp_ovl {
 	const struct mtk_disp_ovl_data	*data;
 	void				(*vblank_cb)(void *data);
 	void				*vblank_cb_data;
-	/* the RDMA settings found and written were logged */
-	bool				rdma_logged;
 };
 
 static irqreturn_t mtk_disp_ovl_irq_handler(int irq, void *dev_id)
@@ -323,21 +321,12 @@ void mtk_ovl_clk_disable(struct device *dev)
  * with the shadow registers bypassed; the OVL reset of mtk_ovl_config()
  * comes before.
  */
-static void mtk_ovl_rdma_setting(struct device *dev, struct mtk_disp_ovl *ovl)
+static void mtk_ovl_rdma_setting(struct mtk_disp_ovl *ovl)
 {
 	const struct mtk_disp_ovl_rdma_setting *rdma = ovl->data->rdma;
 	void __iomem *regs = ovl->regs;
-	u32 fifo, gmc_s2, burst, greq, urg, ultra, r230, con;
 	unsigned int i;
-
-	fifo = readl(regs + DISP_REG_OVL_RDMA_FIFO_CTRL(0));
-	gmc_s2 = readl(regs + DISP_REG_OVL_RDMA_MEM_GMC_S2(0));
-	burst = readl(regs + DISP_REG_OVL_RDMA_BURST_CON1);
-	greq = readl(regs + DISP_REG_OVL_RDMA_GREQ_NUM);
-	urg = readl(regs + DISP_REG_OVL_RDMA_GREQ_URG_NUM);
-	ultra = readl(regs + DISP_REG_OVL_RDMA_ULTRA_SRC);
-	r230 = readl(regs + DISP_REG_OVL_RDMA_0230);
-	con = readl(regs + DISP_REG_OVL_DATAPATH_CON);
+	u32 con;
 
 	for (i = 0; i < ovl->data->layer_nr; i++) {
 		writel_relaxed(FIELD_PREP(OVL_RDMA_FIFO_SIZE, rdma->fifo_size),
@@ -355,21 +344,8 @@ static void mtk_ovl_rdma_setting(struct device *dev, struct mtk_disp_ovl *ovl)
 	writel_relaxed(rdma->greq_urg_num, regs + DISP_REG_OVL_RDMA_GREQ_URG_NUM);
 	writel_relaxed(rdma->ultra_src, regs + DISP_REG_OVL_RDMA_ULTRA_SRC);
 	writel_relaxed(rdma->reg_0230, regs + DISP_REG_OVL_RDMA_0230);
+	con = readl(regs + DISP_REG_OVL_DATAPATH_CON);
 	writel(con | OVL_OUTPUT_CLAMP, regs + DISP_REG_OVL_DATAPATH_CON);
-
-	/* the first start shows the boot loader's values */
-	if (ovl->rdma_logged)
-		return;
-	ovl->rdma_logged = true;
-	dev_info(dev, "RDMA settings (found -> written): fifo_ctrl %08x -> %08x, gmc_s2 %08x -> %08x, burst_con1 %08x -> %08x, greq %08x -> %08x, greq_urg %08x -> %08x, ultra_src %08x -> %08x, +0x230 %08x -> %08x, datapath_con %08x -> %08x\n",
-		 fifo, readl(regs + DISP_REG_OVL_RDMA_FIFO_CTRL(0)),
-		 gmc_s2, readl(regs + DISP_REG_OVL_RDMA_MEM_GMC_S2(0)),
-		 burst, readl(regs + DISP_REG_OVL_RDMA_BURST_CON1),
-		 greq, readl(regs + DISP_REG_OVL_RDMA_GREQ_NUM),
-		 urg, readl(regs + DISP_REG_OVL_RDMA_GREQ_URG_NUM),
-		 ultra, readl(regs + DISP_REG_OVL_RDMA_ULTRA_SRC),
-		 r230, readl(regs + DISP_REG_OVL_RDMA_0230),
-		 con, readl(regs + DISP_REG_OVL_DATAPATH_CON));
 }
 
 void mtk_ovl_start(struct device *dev)
@@ -387,7 +363,7 @@ void mtk_ovl_start(struct device *dev)
 		       ovl->regs + DISP_REG_OVL_EN);
 
 	if (ovl->data->rdma)
-		mtk_ovl_rdma_setting(dev, ovl);
+		mtk_ovl_rdma_setting(ovl);
 }
 
 void mtk_ovl_stop(struct device *dev)
@@ -763,9 +739,6 @@ static int mtk_disp_ovl_dma_init(struct device *dev,
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to set the 34-bit DMA mask\n");
-
-	dev_info(dev, "no IOMMU, DMA mask %#llx (34-bit, ADDR_MSB)\n",
-		 (unsigned long long)dma_get_mask(dev));
 
 	/* -ENODEV: no memory-region, buffers come from the default allocator */
 	ret = of_reserved_mem_device_init(dev);

@@ -964,8 +964,8 @@ static void mtk_mutex_keep_boot_mod(struct mtk_mutex_ctx *mtx, unsigned int id)
 		id, mod, mtx->boot_mod[id], cfg, mtx->boot_cfg);
 
 	if (!mod && mtx->boot_mod[id])
-		dev_info(mtx->dev, "mutex %u lost its modules in a power down, setting %08x\n",
-			 id, mtx->boot_mod[id]);
+		dev_dbg(mtx->dev, "mutex %u lost its modules in a power down, setting %08x\n",
+			id, mtx->boot_mod[id]);
 	if ((mod & mtx->boot_mod[id]) != mtx->boot_mod[id])
 		writel(mod | mtx->boot_mod[id], mtx->regs + offset);
 	if (cfg != mtx->boot_cfg)
