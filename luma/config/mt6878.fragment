@@ -77,6 +77,15 @@ CONFIG_COMMON_CLK_MT6878_MMSYS=y
 CONFIG_DRM_MEDIATEK=m
 CONFIG_PHY_MTK_MIPI_DSI=m
 CONFIG_DRM_PANEL_UNIHERTZ_TITAN2E_MAIN=m
+# CPU DVFS through the MCUPM firmware engine, thermal monitoring and
+# throttling through LVTS. Built in: cpufreq and the cooling devices must
+# exist before the root file system is mounted.
+CONFIG_ARM_MEDIATEK_CPUFREQ_HW=y
+CONFIG_MTK_THERMAL=y
+CONFIG_MTK_LVTS_THERMAL=y
+# At a critical trip, power off without user space if it has not done so
+# within 10 s; the default 0 waits for it for ever.
+CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=10000
 
 # Mobile scheduling and crash retention.
 CONFIG_UCLAMP_TASK=y
