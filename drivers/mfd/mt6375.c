@@ -140,6 +140,7 @@ static struct i2c_driver mt6375_driver = {
 	.driver = {
 		.name = "mt6375",
 		.of_match_table = mt6375_of_match,
+		.suppress_bind_attrs = true,
 	},
 	.probe = mt6375_probe,
 };
