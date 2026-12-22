@@ -20,24 +20,6 @@ config TRUSTKERNEL_TEE_SUPPORT
 	  Say Y if you would like yo enable this feature.
 	  If unsure, say N.
 
-config TRUSTKERNEL_TEE_GP_CA_AUTH
-	bool "TrustKernel Trusted Exceution Environment GP CA Authentication"
-	depends on TRUSTKERNEL_TEE_SUPPORT
-	default n
-	help
-	  Support Login Method in TEE Global Platform Client API.
-	  Say Y if you would like yo enable this feature.
-	  If unsure, say N.
-
-config TRUSTKERNEL_TEE_LEGACY_CLIENT_DEVICE
-	bool "TrustKernel Trusted Execution Environment Legacy Client Device"
-	depends on TRUSTKERNEL_TEE_SUPPORT
-	default n
-	help
-	  Use legacy client device /dev/tkcoredrv for backwards compatibility.
-	  Say Y if you would like yo enable this feature.
-	  If unsure, say N.
-
 config TRUSTKERNEL_TEE_FP_SUPPORT
 	tristate "TrustKernel Trusted Execution Environment Finger Print Support"
 	depends on TRUSTKERNEL_TEE_SUPPORT
