@@ -832,8 +832,8 @@ static u32 mtk_apu_pwr_rd(struct mtk_apu_pwr *apu, u32 reg, const char *name,
 {
 	u32 val = readl(apu->rpc + reg);
 
-	dev_info(apu->dev, "stage %c: %s (0x%03x) = 0x%08x\n",
-		 apu->cur, name, reg, val);
+	dev_dbg(apu->dev, "stage %c: %s (0x%03x) = 0x%08x\n",
+		apu->cur, name, reg, val);
 	mtk_apu_pwr_keep(apu, v, val);
 
 	return val;
@@ -845,19 +845,19 @@ static void mtk_apu_pwr_rd_spm(struct mtk_apu_pwr *apu, int v)
 	int ret;
 
 	if (!apu->spm) {
-		dev_info(apu->dev, "stage %c: SPM2APU_CON not read, no SPM regmap\n",
-			 apu->cur);
+		dev_dbg(apu->dev, "stage %c: SPM2APU_CON not read, no SPM regmap\n",
+			apu->cur);
 		return;
 	}
 
 	ret = regmap_read(apu->spm, SPM2APU_CON, &val);
 	if (ret) {
-		dev_info(apu->dev, "stage %c: SPM2APU_CON read failed: %d\n",
-			 apu->cur, ret);
+		dev_warn_ratelimited(apu->dev, "stage %c: SPM2APU_CON read failed: %d\n",
+				     apu->cur, ret);
 		return;
 	}
 
-	dev_info(apu->dev, "stage %c: SPM2APU_CON = 0x%08x\n", apu->cur, val);
+	dev_dbg(apu->dev, "stage %c: SPM2APU_CON = 0x%08x\n", apu->cur, val);
 	mtk_apu_pwr_keep(apu, v, val);
 }
 
@@ -879,9 +879,9 @@ static long mtk_apu_pwr_smc_raw(unsigned long step)
 static void mtk_apu_pwr_log_smc(struct mtk_apu_pwr *apu, unsigned long step,
 				long ret)
 {
-	dev_info(apu->dev, "stage %c: SMC 0x51e (%d, %lu) %s returned %ld\n",
-		 apu->cur, APUSYS_OP_PWR_RCX, step, mtk_apu_pwr_smc_name[step],
-		 ret);
+	dev_dbg(apu->dev, "stage %c: SMC 0x51e (%d, %lu) %s returned %ld\n",
+		apu->cur, APUSYS_OP_PWR_RCX, step, mtk_apu_pwr_smc_name[step],
+		ret);
 }
 
 static int mtk_apu_pwr_smc(struct mtk_apu_pwr *apu, unsigned long step)
@@ -913,11 +913,11 @@ static void mtk_apu_pwr_log_poll(struct mtk_apu_pwr *apu,
 				 int ret, u32 val, s64 us, const char *incl)
 {
 	if (ret)
-		dev_info(apu->dev, "stage %c: %s: timeout after %u us, 0x%03x = 0x%08x\n",
-			 apu->cur, p->what, APU_POLL_TIMEOUT_US, p->reg, val);
+		dev_warn_ratelimited(apu->dev, "stage %c: %s: timeout after %u us, 0x%03x = 0x%08x\n",
+				     apu->cur, p->what, APU_POLL_TIMEOUT_US, p->reg, val);
 	else
-		dev_info(apu->dev, "stage %c: %s: ok after %lld us%s, 0x%03x = 0x%08x\n",
-			 apu->cur, p->what, us, incl, p->reg, val);
+		dev_dbg(apu->dev, "stage %c: %s: ok after %lld us%s, 0x%03x = 0x%08x\n",
+			apu->cur, p->what, us, incl, p->reg, val);
 }
 
 /* poll and log the last value read either way */
@@ -963,8 +963,8 @@ static const char *mtk_apu_pwr_stage_b(struct mtk_apu_pwr *apu)
 	unsigned int i;
 
 	if (apu->val[V_RDY_BEFORE] & APU_RPC_PWR_RDY) {
-		dev_info(apu->dev, "stage %c: wake skipped: PWR_RDY bit 0 = 1, the RPC is already awake\n",
-			 apu->cur);
+		dev_dbg(apu->dev, "stage %c: wake skipped: PWR_RDY bit 0 = 1, the RPC is already awake\n",
+			apu->cur);
 	} else {
 		apu->wake_sent = true;
 		for (i = RCX_PWR_AFC_EN; i <= RCX_PWR_WAKEUP_RPC; i++)
@@ -1056,7 +1056,7 @@ static const char *mtk_apu_pwr_stage_w(struct mtk_apu_pwr *apu)
 		if (r.a0[RCX_PWR_CG_EN] < 0)
 			stop = mtk_apu_pwr_smc_stop[RCX_PWR_CG_EN];
 	} else {
-		dev_info(apu->dev, "stage %c: CG_EN not sent\n", apu->cur);
+		dev_dbg(apu->dev, "stage %c: CG_EN not sent\n", apu->cur);
 	}
 
 	if (timeout)
@@ -1066,8 +1066,8 @@ static const char *mtk_apu_pwr_stage_w(struct mtk_apu_pwr *apu)
 	mtk_apu_pwr_rd(apu, APU_RPC_INTF_PWR_RDY, "PWR_RDY", V_RDY_AFTER);
 
 	if (r.sent[RCX_PWR_WAKEUP_RPC])
-		dev_info(apu->dev, "stage %c: APU left awake; deep sleep blocked until reboot\n",
-			 apu->cur);
+		dev_warn_ratelimited(apu->dev, "stage %c: APU left awake; deep sleep blocked until reboot\n",
+				     apu->cur);
 
 	return stop;
 }
@@ -1115,7 +1115,7 @@ static u32 mtk_apu_rv_rd(struct mtk_apu_pwr *apu, u32 reg, const char *name)
 {
 	u32 val = readl(apu->rpc + reg);
 
-	dev_info(apu->dev, "rv: %s (0x%03x) = 0x%08x\n", name, reg, val);
+	dev_dbg(apu->dev, "rv: %s (0x%03x) = 0x%08x\n", name, reg, val);
 
 	return val;
 }
@@ -1126,18 +1126,18 @@ static void mtk_apu_rv_rd_spm(struct mtk_apu_pwr *apu)
 	int ret;
 
 	if (!apu->spm) {
-		dev_info(apu->dev, "rv: SPM2APU_CON not read, no SPM regmap\n");
+		dev_dbg(apu->dev, "rv: SPM2APU_CON not read, no SPM regmap\n");
 		return;
 	}
 
 	ret = regmap_read(apu->spm, SPM2APU_CON, &val);
 	if (ret) {
-		dev_info(apu->dev, "rv: SPM2APU_CON read failed: %d\n", ret);
+		dev_warn_ratelimited(apu->dev, "rv: SPM2APU_CON read failed: %d\n", ret);
 		return;
 	}
 
-	dev_info(apu->dev, "rv: SPM2APU_CON = 0x%08x, bit 9 APU_ACTIVE_STATE = %u\n",
-		 val, !!(val & SPM2APU_CON_APU_ACTIVE_STATE));
+	dev_dbg(apu->dev, "rv: SPM2APU_CON = 0x%08x, bit 9 APU_ACTIVE_STATE = %u\n",
+		val, !!(val & SPM2APU_CON_APU_ACTIVE_STATE));
 }
 
 /* poll an RPC register for bits of mask set or clear; reads only */
@@ -1151,11 +1151,11 @@ static int mtk_apu_rv_poll(struct mtk_apu_pwr *apu, u32 reg, u32 mask,
 	ret = readl_poll_timeout(apu->rpc + reg, val, !!(val & mask) == set,
 				 APU_POLL_US, timeout_us);
 	if (ret)
-		dev_info(apu->dev, "rv: %s: timeout after %u us, 0x%03x = 0x%08x\n",
-			 what, timeout_us, reg, val);
+		dev_warn_ratelimited(apu->dev, "rv: %s: timeout after %u us, 0x%03x = 0x%08x\n",
+				     what, timeout_us, reg, val);
 	else
-		dev_info(apu->dev, "rv: %s: ok after %lld us, 0x%03x = 0x%08x\n",
-			 what, ktime_us_delta(ktime_get(), start), reg, val);
+		dev_dbg(apu->dev, "rv: %s: ok after %lld us, 0x%03x = 0x%08x\n",
+			what, ktime_us_delta(ktime_get(), start), reg, val);
 
 	return ret;
 }
@@ -1168,7 +1168,7 @@ static void mtk_apu_rv_irq_off(struct mtk_apu_pwr *apu)
 
 	disable_irq_nosync(apu->rv_irq);
 	apu->rv_irq_on = false;
-	dev_info(apu->dev, "rv: mbox0 IRQ %d disabled\n", apu->rv_irq);
+	dev_dbg(apu->dev, "rv: mbox0 IRQ %d disabled\n", apu->rv_irq);
 }
 
 /* the bank 4 line; rv_lock held, maybe from the line's own thread */
@@ -1182,14 +1182,14 @@ static void mtk_apu_m4u4_off(struct mtk_apu_pwr *apu, const char *why)
 	disable_irq_nosync(c->irq);
 	apu->m4u4_on = false;
 	apu->m4u4_off_why = why;
-	dev_info(apu->dev, "rv: m4u4 interrupt (SPI %lu, IRQ %d) disabled: %s\n",
-		 c->spi, c->irq, why);
+	dev_dbg(apu->dev, "rv: m4u4 interrupt (SPI %lu, IRQ %d) disabled: %s\n",
+		c->spi, c->irq, why);
 }
 
 /* the first half of a stop: no further mailbox access; rv_lock held */
 static void mtk_apu_rv_halt(struct mtk_apu_pwr *apu, const char *why)
 {
-	dev_info(apu->dev, "rv: stopping: %s\n", why);
+	dev_warn_ratelimited(apu->dev, "rv: stopping: %s\n", why);
 	apu->rv_state = APU_RV_STOPPED;
 	cancel_delayed_work(&apu->rv_di_work);
 	mtk_apu_rv_irq_off(apu);
@@ -1210,15 +1210,15 @@ static void mtk_apu_rv_stop_mp(struct mtk_apu_pwr *apu, u32 rdy)
 		return;
 
 	if (!(rdy & APU_RPC_PWR_RDY)) {
-		dev_info(apu->dev, "rv: op 12 not sent: PWR_RDY bit 0 = 0, the APU is off\n");
+		dev_dbg(apu->dev, "rv: op 12 not sent: PWR_RDY bit 0 = 0, the APU is off\n");
 		return;
 	}
 
 	a0 = mtk_apu_pwr_sip(APUSYS_OP_RV_STOP_MP, 0);
 	apu->rv_stop_sent = true;
-	dev_info(apu->dev, "rv: SMC 0x51e (%d, 0) RV_STOP_MP returned %ld\n",
-		 APUSYS_OP_RV_STOP_MP, a0);
-	dev_info(apu->dev, "rv: APU left awake; deep sleep blocked until reboot\n");
+	dev_dbg(apu->dev, "rv: SMC 0x51e (%d, 0) RV_STOP_MP returned %ld\n",
+		APUSYS_OP_RV_STOP_MP, a0);
+	dev_warn_ratelimited(apu->dev, "rv: APU left awake; deep sleep blocked until reboot\n");
 }
 
 static void mtk_apu_cnt_irq_summary(struct mtk_apu_pwr *apu);
@@ -1238,11 +1238,11 @@ static void mtk_apu_auto_end(struct mtk_apu_pwr *apu, const char *stage,
 
 	ms = ktime_ms_delta(ktime_get(), apu->auto_t0);
 	if (stop)
-		dev_info(apu->dev, "autostart: stopped at %s: %s, %lld ms after the start of w; system sleep allowed again\n",
-			 stage, stop, ms);
+		dev_warn_ratelimited(apu->dev, "autostart: stopped at %s: %s, %lld ms after the start of w; system sleep allowed again\n",
+				     stage, stop, ms);
 	else
-		dev_info(apu->dev, "autostart: deep idle done %lld ms after the start of w; system sleep allowed again\n",
-			 ms);
+		dev_dbg(apu->dev, "autostart: deep idle done %lld ms after the start of w; system sleep allowed again\n",
+			ms);
 	__pm_relax(apu->auto_ws);
 }
 
@@ -1259,12 +1259,12 @@ static void mtk_apu_rv_window_end(struct mtk_apu_pwr *apu, const char *how)
 	apu->rv_window_done = true;
 
 	if (apu->rv_t_start)
-		dev_info(apu->dev, "rv: window over (%s), %lld ms after op 11: %u NS_SERVICE announcements, %u TIMESYNC requests, %u answered; final counts follow\n",
-			 how, ktime_ms_delta(ktime_get(), apu->rv_t_start),
-			 apu->rv_ns_count, apu->rv_ts_req, apu->rv_ts_ans);
+		dev_dbg(apu->dev, "rv: window over (%s), %lld ms after op 11: %u NS_SERVICE announcements, %u TIMESYNC requests, %u answered; final counts follow\n",
+			how, ktime_ms_delta(ktime_get(), apu->rv_t_start),
+			apu->rv_ns_count, apu->rv_ts_req, apu->rv_ts_ans);
 	else
-		dev_info(apu->dev, "rv: window over (%s), op 11 not sent; final counts follow\n",
-			 how);
+		dev_dbg(apu->dev, "rv: window over (%s), op 11 not sent; final counts follow\n",
+			how);
 	mtk_apu_cnt_irq_summary(apu);
 	mtk_apu_auto_end(apu, "r", apu->rv_state == APU_RV_OFF ? NULL : how);
 }
@@ -1299,8 +1299,8 @@ static int mtk_apu_rv_send(struct mtk_apu_pwr *apu, u32 id, const void *data,
 				 !(val & APU_MBOX_INBOX_IRQ_LAST),
 				 APU_POLL_US, APU_RV_SEND_TIMEOUT_US);
 	if (ret) {
-		dev_info(apu->dev, "rv: IPI out: id %u: inbox busy after %u us, INBOX_IRQ = 0x%08x\n",
-			 id, APU_RV_SEND_TIMEOUT_US, val);
+		dev_warn_ratelimited(apu->dev, "rv: IPI out: id %u: inbox busy after %u us, INBOX_IRQ = 0x%08x\n",
+				     id, APU_RV_SEND_TIMEOUT_US, val);
 		return ret;
 	}
 
@@ -1310,9 +1310,9 @@ static int mtk_apu_rv_send(struct mtk_apu_pwr *apu, u32 id, const void *data,
 	writel(len, apu->mbox + APU_MBOX_INBOX(1));
 	writel(apu->rv_tx_serial, apu->mbox + APU_MBOX_INBOX(2));
 	writel(csum, apu->mbox + APU_MBOX_INBOX(3));
-	dev_info(apu->dev, "rv: IPI out: id %u (%s) len %u serial %u csum 0x%08x, inbox free after %lld us\n",
-		 id, mtk_apu_rv_ipi_name(id), len, apu->rv_tx_serial, csum,
-		 ktime_us_delta(ktime_get(), start));
+	dev_dbg(apu->dev, "rv: IPI out: id %u (%s) len %u serial %u csum 0x%08x, inbox free after %lld us\n",
+		id, mtk_apu_rv_ipi_name(id), len, apu->rv_tx_serial, csum,
+		ktime_us_delta(ktime_get(), start));
 	apu->rv_tx_serial++;
 
 	return 0;
@@ -1331,8 +1331,8 @@ static int mtk_apu_rv_dpidle_answer(struct mtk_apu_pwr *apu, u32 cmd)
 		mtk_apu_rv_stop(apu, "DEEP_IDLE answer not sent");
 		return ret;
 	}
-	dev_info(apu->dev, "rv: DEEP_IDLE 0x%04x answered, ack %u\n",
-		 cmd, APU_DPIDLE_ACK_OK);
+	dev_dbg(apu->dev, "rv: DEEP_IDLE 0x%04x answered, ack %u\n",
+		cmd, APU_DPIDLE_ACK_OK);
 
 	return 0;
 }
@@ -1354,7 +1354,7 @@ static void mtk_apu_rv_power_off(struct mtk_apu_pwr *apu)
 	cancel_delayed_work(&apu->rv_di_work);
 	mtk_apu_rv_irq_off(apu);
 	mtk_apu_m4u4_off(apu, "power-down answered");
-	dev_info(apu->dev, "rv: APU allowed off; the mailbox and the M4U are no longer accessed\n");
+	dev_dbg(apu->dev, "rv: APU allowed off; the mailbox and the M4U are no longer accessed\n");
 
 	if (mtk_apu_rv_poll(apu, APU_RPC_INTF_PWR_RDY, APU_RPC_PWR_RDY, false,
 			    APU_OFF_RDY_TIMEOUT_US, "PWR_RDY bit 0 = 0"))
@@ -1375,10 +1375,10 @@ static void mtk_apu_rv_power_off(struct mtk_apu_pwr *apu)
 	}
 
 	apu->rv_ipi_locked = false;
-	dev_info(apu->dev, "rv: IPI sending unlocked\n");
+	dev_dbg(apu->dev, "rv: IPI sending unlocked\n");
 	apu->rv_state = APU_RV_OFF;
-	dev_info(apu->dev, "rv: deep idle done: PWR_RDY 0x%08x, STATUS 0x%08x\n",
-		 rdy, sta);
+	dev_dbg(apu->dev, "rv: deep idle done: PWR_RDY 0x%08x, STATUS 0x%08x\n",
+		rdy, sta);
 	mtk_apu_rv_window_end(apu, "deep idle done");
 }
 
@@ -1388,8 +1388,8 @@ static void mtk_apu_rv_deep_idle(struct mtk_apu_pwr *apu, const u8 *msg,
 	u32 cmd, ack;
 
 	if (len != APU_DPIDLE_MSG_LEN) {
-		dev_info(apu->dev, "rv: DEEP_IDLE with len %u, not %u: dropped\n",
-			 len, APU_DPIDLE_MSG_LEN);
+		dev_warn_ratelimited(apu->dev, "rv: DEEP_IDLE with len %u, not %u: dropped\n",
+				     len, APU_DPIDLE_MSG_LEN);
 		return;
 	}
 
@@ -1398,29 +1398,29 @@ static void mtk_apu_rv_deep_idle(struct mtk_apu_pwr *apu, const u8 *msg,
 
 	switch (cmd) {
 	case APU_DPIDLE_LOCK_IPI:
-		dev_info(apu->dev, "rv: DEEP_IDLE LOCK_IPI (0x%04x, ack field %u)\n",
-			 cmd, ack);
+		dev_dbg(apu->dev, "rv: DEEP_IDLE LOCK_IPI (0x%04x, ack field %u)\n",
+			cmd, ack);
 		/* nothing AP-initiated is ever outstanding: the lock is free */
 		apu->rv_ipi_locked = true;
-		dev_info(apu->dev, "rv: IPI sending locked\n");
+		dev_dbg(apu->dev, "rv: IPI sending locked\n");
 		mtk_apu_rv_dpidle_answer(apu, cmd);
 		break;
 	case APU_DPIDLE_UNLOCK_IPI:
-		dev_info(apu->dev, "rv: DEEP_IDLE UNLOCK_IPI (0x%04x, ack field %u)\n",
-			 cmd, ack);
+		dev_dbg(apu->dev, "rv: DEEP_IDLE UNLOCK_IPI (0x%04x, ack field %u)\n",
+			cmd, ack);
 		apu->rv_ipi_locked = false;
-		dev_info(apu->dev, "rv: IPI sending unlocked\n");
+		dev_dbg(apu->dev, "rv: IPI sending unlocked\n");
 		mtk_apu_rv_dpidle_answer(apu, cmd);
 		break;
 	case APU_DPIDLE_PDN_UNLOCK:
-		dev_info(apu->dev, "rv: DEEP_IDLE PDN_UNLOCK (0x%04x, ack field %u), IPI sending %slocked\n",
-			 cmd, ack, apu->rv_ipi_locked ? "" : "not ");
+		dev_dbg(apu->dev, "rv: DEEP_IDLE PDN_UNLOCK (0x%04x, ack field %u), IPI sending %slocked\n",
+			cmd, ack, apu->rv_ipi_locked ? "" : "not ");
 		if (!mtk_apu_rv_dpidle_answer(apu, cmd))
 			mtk_apu_rv_power_off(apu);
 		break;
 	default:
-		dev_info(apu->dev, "rv: DEEP_IDLE unknown cmd 0x%08x (ack field %u): dropped\n",
-			 cmd, ack);
+		dev_warn_ratelimited(apu->dev, "rv: DEEP_IDLE unknown cmd 0x%08x (ack field %u): dropped\n",
+				     cmd, ack);
 		break;
 	}
 }
@@ -1433,14 +1433,14 @@ static void mtk_apu_rv_ns_service(struct mtk_apu_pwr *apu, const u8 *msg,
 
 	apu->rv_ns_count++;
 	if (len < APU_NS_MSG_LEN) {
-		dev_info(apu->dev, "rv: NS_SERVICE %u: \"%*pE\" (%u bytes, no address): dropped\n",
-			 apu->rv_ns_count, n, msg, len);
+		dev_warn_ratelimited(apu->dev, "rv: NS_SERVICE %u: \"%*pE\" (%u bytes, no address): dropped\n",
+				     apu->rv_ns_count, n, msg, len);
 		return;
 	}
 
-	dev_info(apu->dev, "rv: NS_SERVICE %u: \"%*pE\" address 0x%x (%u bytes)\n",
-		 apu->rv_ns_count, n, msg,
-		 get_unaligned_le32(msg + APU_NS_NAME_LEN), len);
+	dev_dbg(apu->dev, "rv: NS_SERVICE %u: \"%*pE\" address 0x%x (%u bytes)\n",
+		apu->rv_ns_count, n, msg,
+		get_unaligned_le32(msg + APU_NS_NAME_LEN), len);
 }
 
 /*
@@ -1457,25 +1457,25 @@ static void mtk_apu_rv_timesync(struct mtk_apu_pwr *apu, const u8 *msg,
 
 	apu->rv_ts_req++;
 	if (len == sizeof(u64))
-		dev_info(apu->dev, "rv: TIMESYNC request %u: payload 0x%016llx\n",
-			 apu->rv_ts_req, get_unaligned_le64(msg));
+		dev_dbg(apu->dev, "rv: TIMESYNC request %u: payload 0x%016llx\n",
+			apu->rv_ts_req, get_unaligned_le64(msg));
 	else
-		dev_info(apu->dev, "rv: TIMESYNC request %u: %u bytes\n",
-			 apu->rv_ts_req, len);
+		dev_dbg(apu->dev, "rv: TIMESYNC request %u: %u bytes\n",
+			apu->rv_ts_req, len);
 
 	if (apu->rv_ipi_locked) {
-		dev_info(apu->dev, "rv: TIMESYNC not answered: IPI sending locked\n");
+		dev_dbg(apu->dev, "rv: TIMESYNC not answered: IPI sending locked\n");
 		return;
 	}
 
 	ns = sched_clock();
 	ans = cpu_to_le64(ns);
 	if (mtk_apu_rv_send(apu, APU_IPI_TIMESYNC, &ans, sizeof(ans))) {
-		dev_info(apu->dev, "rv: TIMESYNC answer not sent\n");
+		dev_dbg(apu->dev, "rv: TIMESYNC answer not sent\n");
 		return;
 	}
 	apu->rv_ts_ans++;
-	dev_info(apu->dev, "rv: TIMESYNC answered: %llu ns\n", ns);
+	dev_dbg(apu->dev, "rv: TIMESYNC answered: %llu ns\n", ns);
 }
 
 static void mtk_apu_rv_init_msg(struct mtk_apu_pwr *apu, const u8 *msg,
@@ -1483,22 +1483,22 @@ static void mtk_apu_rv_init_msg(struct mtk_apu_pwr *apu, const u8 *msg,
 {
 	int n = strnlen(msg, len);
 
-	dev_info(apu->dev, "rv: INIT: firmware version \"%*pE\" (%u bytes)\n",
-		 n, msg, len);
+	dev_dbg(apu->dev, "rv: INIT: firmware version \"%*pE\" (%u bytes)\n",
+		n, msg, len);
 
 	if (apu->rv_state != APU_RV_BOOTING) {
-		dev_info(apu->dev, "rv: INIT while %s: ignored\n",
-			 mtk_apu_pwr_rv_state_name[apu->rv_state]);
+		dev_dbg(apu->dev, "rv: INIT while %s: ignored\n",
+			mtk_apu_pwr_rv_state_name[apu->rv_state]);
 		return;
 	}
 
 	apu->rv_state = APU_RV_RUNNING;
-	dev_info(apu->dev, "rv: boot done %lld us after op 11\n",
-		 ktime_us_delta(ktime_get(), apu->rv_t_start));
+	dev_dbg(apu->dev, "rv: boot done %lld us after op 11\n",
+		ktime_us_delta(ktime_get(), apu->rv_t_start));
 	schedule_delayed_work(&apu->rv_di_work,
 			      msecs_to_jiffies(APU_RV_DEEP_IDLE_TIMEOUT_MS));
-	dev_info(apu->dev, "rv: waiting up to %u s for DEEP_IDLE PDN_UNLOCK\n",
-		 APU_RV_DEEP_IDLE_TIMEOUT_MS / 1000);
+	dev_dbg(apu->dev, "rv: waiting up to %u s for DEEP_IDLE PDN_UNLOCK\n",
+		APU_RV_DEEP_IDLE_TIMEOUT_MS / 1000);
 	complete(&apu->rv_init_done);
 }
 
@@ -1516,17 +1516,17 @@ static void mtk_apu_rv_recv(struct mtk_apu_pwr *apu, u32 pending)
 	len = hdr[1];
 	serial = hdr[2];
 	csum = hdr[3];
-	dev_info(apu->dev, "rv: IPI in: OUTBOX_IRQ 0x%x, id %u (%s) len %u serial %u csum 0x%08x\n",
-		 pending, id, mtk_apu_rv_ipi_name(id), len, serial, csum);
+	dev_dbg(apu->dev, "rv: IPI in: OUTBOX_IRQ 0x%x, id %u (%s) len %u serial %u csum 0x%08x\n",
+		pending, id, mtk_apu_rv_ipi_name(id), len, serial, csum);
 
 	if (pending != APU_MBOX_OUTBOX_IRQ_FULL) {
-		dev_info(apu->dev, "rv: IPI in: incomplete header, dropped\n");
+		dev_warn_ratelimited(apu->dev, "rv: IPI in: incomplete header, dropped\n");
 	} else if (id >= APU_IPI_MAX || len > APU_IPI_BUF_SIZE) {
-		dev_info(apu->dev, "rv: IPI in: id or len out of range, dropped\n");
+		dev_warn_ratelimited(apu->dev, "rv: IPI in: id or len out of range, dropped\n");
 	} else {
 		if (serial != apu->rv_rx_serial)
-			dev_info(apu->dev, "rv: IPI in: serial %u, expected %u: resynchronised\n",
-				 serial, apu->rv_rx_serial);
+			dev_dbg(apu->dev, "rv: IPI in: serial %u, expected %u: resynchronised\n",
+				serial, apu->rv_rx_serial);
 		apu->rv_rx_serial = serial + 1;
 		memcpy(apu->rv_msg, apu->rv_shm + APU_SHARE_RX_OFS, len);
 		take = true;
@@ -1534,17 +1534,17 @@ static void mtk_apu_rv_recv(struct mtk_apu_pwr *apu, u32 pending)
 
 	/* the outbox is acknowledged for every message, taken or not */
 	writel(pending, apu->mbox + APU_MBOX_OUTBOX_IRQ);
-	dev_info(apu->dev, "rv: outbox acknowledged (0x%x written back)\n",
-		 pending);
+	dev_dbg(apu->dev, "rv: outbox acknowledged (0x%x written back)\n",
+		pending);
 
 	if (!take)
 		return;
 
 	sum = mtk_apu_rv_csum(apu->rv_msg, len);
 	if (sum != csum) {
-		dev_info(apu->dev, "rv: IPI in: id %u checksum 0x%08x, header says 0x%08x%s\n",
-			 id, sum, csum,
-			 id == APU_IPI_DEEP_IDLE ? ": dropped" : "");
+		dev_dbg(apu->dev, "rv: IPI in: id %u checksum 0x%08x, header says 0x%08x%s\n",
+			id, sum, csum,
+			id == APU_IPI_DEEP_IDLE ? ": dropped" : "");
 		if (id == APU_IPI_DEEP_IDLE)
 			return;
 	}
@@ -1563,12 +1563,12 @@ static void mtk_apu_rv_recv(struct mtk_apu_pwr *apu, u32 pending)
 		if (apu->rv_state == APU_RV_RUNNING)
 			mtk_apu_rv_deep_idle(apu, apu->rv_msg, len);
 		else
-			dev_info(apu->dev, "rv: DEEP_IDLE while %s: dropped\n",
-				 mtk_apu_pwr_rv_state_name[apu->rv_state]);
+			dev_warn_ratelimited(apu->dev, "rv: DEEP_IDLE while %s: dropped\n",
+					     mtk_apu_pwr_rv_state_name[apu->rv_state]);
 		break;
 	default:
-		dev_info(apu->dev, "rv: IPI %u (%s) not handled: dropped\n",
-			 id, mtk_apu_rv_ipi_name(id));
+		dev_warn_ratelimited(apu->dev, "rv: IPI %u (%s) not handled: dropped\n",
+				     id, mtk_apu_rv_ipi_name(id));
 		break;
 	}
 }
@@ -1590,8 +1590,8 @@ static irqreturn_t mtk_apu_rv_irq_thread(int irq, void *data)
 	/* never read the mailbox of a powered-off APU */
 	rdy = readl(apu->rpc + APU_RPC_INTF_PWR_RDY);
 	if (!(rdy & APU_RPC_PWR_RDY)) {
-		dev_info(apu->dev, "rv: mbox0 IRQ with PWR_RDY = 0x%08x: mailbox not read\n",
-			 rdy);
+		dev_dbg(apu->dev, "rv: mbox0 IRQ with PWR_RDY = 0x%08x: mailbox not read\n",
+			rdy);
 		mtk_apu_rv_stop(apu, "mbox0 IRQ with the APU off");
 		goto out;
 	}
@@ -1599,7 +1599,7 @@ static irqreturn_t mtk_apu_rv_irq_thread(int irq, void *data)
 	pending = readl(apu->mbox + APU_MBOX_OUTBOX_IRQ);
 	if (!pending) {
 		if (!apu->rv_spurious)
-			dev_info(apu->dev, "rv: mbox0 IRQ with OUTBOX_IRQ 0\n");
+			dev_dbg(apu->dev, "rv: mbox0 IRQ with OUTBOX_IRQ 0\n");
 		if (++apu->rv_spurious >= APU_RV_SPURIOUS_MAX)
 			mtk_apu_rv_stop(apu, "mbox0 IRQ keeps firing with OUTBOX_IRQ 0");
 		ret = IRQ_NONE;
@@ -1621,9 +1621,9 @@ static void mtk_apu_rv_di_timeout(struct work_struct *work)
 
 	mutex_lock(&apu->rv_lock);
 	if (apu->rv_state == APU_RV_RUNNING) {
-		dev_info(apu->dev, "rv: no DEEP_IDLE PDN_UNLOCK within %u s of INIT, IPI sending %slocked\n",
-			 APU_RV_DEEP_IDLE_TIMEOUT_MS / 1000,
-			 apu->rv_ipi_locked ? "" : "not ");
+		dev_warn_ratelimited(apu->dev, "rv: no DEEP_IDLE PDN_UNLOCK within %u s of INIT, IPI sending %slocked\n",
+				     APU_RV_DEEP_IDLE_TIMEOUT_MS / 1000,
+				     apu->rv_ipi_locked ? "" : "not ");
 		mtk_apu_rv_stop(apu, "deep idle wait");
 	}
 	mutex_unlock(&apu->rv_lock);
@@ -1635,22 +1635,22 @@ static int mtk_apu_rv_alloc(struct mtk_apu_pwr *apu)
 	/* a pool allocation that fails prints nothing by itself */
 	apu->rv_cfg = dma_alloc_coherent(apu->dev, APU_CONFIG_SIZE,
 					 &apu->rv_cfg_da, GFP_KERNEL);
-	dev_info(apu->dev, "stage r: config buffer: %zu bytes at %pad%s\n",
-		 APU_CONFIG_SIZE, &apu->rv_cfg_da,
-		 apu->rv_cfg ? "" : ": allocation failed");
+	dev_dbg(apu->dev, "stage r: config buffer: %zu bytes at %pad%s\n",
+		APU_CONFIG_SIZE, &apu->rv_cfg_da,
+		apu->rv_cfg ? "" : ": allocation failed");
 
 	apu->rv_shm = dma_alloc_coherent(apu->dev, APU_SHARE_SIZE,
 					 &apu->rv_shm_da, GFP_KERNEL);
-	dev_info(apu->dev, "stage r: share buffer: %zu bytes at %pad (RX +0x%x, TX +0x%x)%s\n",
-		 APU_SHARE_SIZE, &apu->rv_shm_da, APU_SHARE_RX_OFS,
-		 APU_SHARE_TX_OFS, apu->rv_shm ? "" : ": allocation failed");
+	dev_dbg(apu->dev, "stage r: share buffer: %zu bytes at %pad (RX +0x%x, TX +0x%x)%s\n",
+		APU_SHARE_SIZE, &apu->rv_shm_da, APU_SHARE_RX_OFS,
+		APU_SHARE_TX_OFS, apu->rv_shm ? "" : ": allocation failed");
 
 	if (!apu->rv_cfg || !apu->rv_shm)
 		return -ENOMEM;
 
 	if (upper_32_bits(apu->rv_cfg_da + APU_CONFIG_SIZE - 1) ||
 	    upper_32_bits(apu->rv_shm_da + APU_SHARE_SIZE - 1)) {
-		dev_info(apu->dev, "stage r: a buffer is above 4 GiB\n");
+		dev_dbg(apu->dev, "stage r: a buffer is above 4 GiB\n");
 		return -ERANGE;
 	}
 
@@ -1703,23 +1703,23 @@ static void mtk_apu_rv_fill_config(struct mtk_apu_pwr *apu)
 	log[APU_LOG_F_IOVA_H] = cpu_to_le32(upper_32_bits(apu->rv_log_da));
 	log[APU_LOG_F_LBC_SZ] = cpu_to_le32(APU_LOG_LBC_SZ);
 
-	dev_info(apu->dev, "stage r: config header: magic 0x%08x rev %u entry_offset %u size %zu\n",
-		 APU_CONFIG_MAGIC, APU_CONFIG_REV,
-		 (u32)offsetof(struct mtk_apu_rv_config, entry), sizeof(*cfg));
-	dev_info(apu->dev, "stage r: config entries: %u %u %u %u %u %u\n",
-		 entry[0], entry[1], entry[2], entry[3], entry[4], entry[5]);
-	dev_info(apu->dev, "stage r: config time: offset %llu ns, diff %llu, diff_cycle %llu (counter %llu at %u Hz)\n",
-		 ns, diff, diff_cycle, ticks, arch_timer_get_rate());
-	dev_info(apu->dev, "stage r: config IPI: in_buf_da %pad, out_buf_da %pad\n",
-		 &in_da, &out_da);
-	dev_info(apu->dev, "stage r: config logger (+%zu): iova 0x%08x iova_h 0x%08x aov_iova 0x%08x aov_iova_h 0x%08x aov_buf_sz 0x%x lbc_sz 0x%x\n",
-		 offsetof(struct mtk_apu_rv_config, logger_init_info),
-		 le32_to_cpu(log[APU_LOG_F_IOVA]),
-		 le32_to_cpu(log[APU_LOG_F_IOVA_H]),
-		 le32_to_cpu(log[APU_LOG_F_AOV_IOVA]),
-		 le32_to_cpu(log[APU_LOG_F_AOV_IOVA_H]),
-		 le32_to_cpu(log[APU_LOG_F_AOV_BUF_SZ]),
-		 le32_to_cpu(log[APU_LOG_F_LBC_SZ]));
+	dev_dbg(apu->dev, "stage r: config header: magic 0x%08x rev %u entry_offset %u size %zu\n",
+		APU_CONFIG_MAGIC, APU_CONFIG_REV,
+		(u32)offsetof(struct mtk_apu_rv_config, entry), sizeof(*cfg));
+	dev_dbg(apu->dev, "stage r: config entries: %u %u %u %u %u %u\n",
+		entry[0], entry[1], entry[2], entry[3], entry[4], entry[5]);
+	dev_dbg(apu->dev, "stage r: config time: offset %llu ns, diff %llu, diff_cycle %llu (counter %llu at %u Hz)\n",
+		ns, diff, diff_cycle, ticks, arch_timer_get_rate());
+	dev_dbg(apu->dev, "stage r: config IPI: in_buf_da %pad, out_buf_da %pad\n",
+		&in_da, &out_da);
+	dev_dbg(apu->dev, "stage r: config logger (+%zu): iova 0x%08x iova_h 0x%08x aov_iova 0x%08x aov_iova_h 0x%08x aov_buf_sz 0x%x lbc_sz 0x%x\n",
+		offsetof(struct mtk_apu_rv_config, logger_init_info),
+		le32_to_cpu(log[APU_LOG_F_IOVA]),
+		le32_to_cpu(log[APU_LOG_F_IOVA_H]),
+		le32_to_cpu(log[APU_LOG_F_AOV_IOVA]),
+		le32_to_cpu(log[APU_LOG_F_AOV_IOVA_H]),
+		le32_to_cpu(log[APU_LOG_F_AOV_BUF_SZ]),
+		le32_to_cpu(log[APU_LOG_F_LBC_SZ]));
 }
 
 /*
@@ -1733,15 +1733,15 @@ static bool mtk_apu_m4u_da_ok(struct mtk_apu_pwr *apu, const char *what,
 	u64 end = (u64)da + size;
 
 	if (pa != da || upper_32_bits(end - 1) || !IS_ALIGNED(da, align)) {
-		dev_info(apu->dev, "stage r: %s at %pad (PA %pa): not below 4 GiB, %zu-byte aligned and at IOVA = PA\n",
-			 what, &da, &pa, align);
+		dev_dbg(apu->dev, "stage r: %s at %pad (PA %pa): not below 4 GiB, %zu-byte aligned and at IOVA = PA\n",
+			what, &da, &pa, align);
 		return false;
 	}
 
 	if (end > APU_HYP_WIN_START && da < APU_HYP_WIN_END) {
-		dev_info(apu->dev, "stage r: %s at %pad, %zu bytes: inside the hypervisor window 0x%08llx-0x%08llx\n",
-			 what, &da, size, APU_HYP_WIN_START,
-			 APU_HYP_WIN_END - 1);
+		dev_dbg(apu->dev, "stage r: %s at %pad, %zu bytes: inside the hypervisor window 0x%08llx-0x%08llx\n",
+			what, &da, size, APU_HYP_WIN_START,
+			APU_HYP_WIN_END - 1);
 		return false;
 	}
 
@@ -1761,21 +1761,21 @@ static int mtk_apu_m4u_alloc(struct mtk_apu_pwr *apu)
 
 	apu->m4u_l1 = dma_alloc_coherent(dev, APU_M4U_L1_SIZE,
 					 &apu->m4u_l1_da, GFP_KERNEL);
-	dev_info(dev, "stage r: M4U level-1 table: %u bytes at %pad%s\n",
-		 APU_M4U_L1_SIZE, &apu->m4u_l1_da,
-		 apu->m4u_l1 ? "" : ": allocation failed");
+	dev_dbg(dev, "stage r: M4U level-1 table: %u bytes at %pad%s\n",
+		APU_M4U_L1_SIZE, &apu->m4u_l1_da,
+		apu->m4u_l1 ? "" : ": allocation failed");
 
 	apu->m4u_l2 = dma_alloc_coherent(dev, APU_M4U_L2_SIZE,
 					 &apu->m4u_l2_da, GFP_KERNEL);
-	dev_info(dev, "stage r: M4U level-2 table: %u bytes at %pad%s\n",
-		 APU_M4U_L2_SIZE, &apu->m4u_l2_da,
-		 apu->m4u_l2 ? "" : ": allocation failed");
+	dev_dbg(dev, "stage r: M4U level-2 table: %u bytes at %pad%s\n",
+		APU_M4U_L2_SIZE, &apu->m4u_l2_da,
+		apu->m4u_l2 ? "" : ": allocation failed");
 
 	apu->m4u_ivrp = dma_alloc_coherent(dev, APU_M4U_IVRP_SIZE,
 					   &apu->m4u_ivrp_da, GFP_KERNEL);
-	dev_info(dev, "stage r: M4U redirect buffer: %u bytes at %pad%s\n",
-		 APU_M4U_IVRP_SIZE, &apu->m4u_ivrp_da,
-		 apu->m4u_ivrp ? "" : ": allocation failed");
+	dev_dbg(dev, "stage r: M4U redirect buffer: %u bytes at %pad%s\n",
+		APU_M4U_IVRP_SIZE, &apu->m4u_ivrp_da,
+		apu->m4u_ivrp ? "" : ": allocation failed");
 
 	if (!apu->m4u_l1 || !apu->m4u_l2 || !apu->m4u_ivrp)
 		return -ENOMEM;
@@ -1811,10 +1811,10 @@ static int mtk_apu_rv_log_alloc(struct mtk_apu_pwr *apu)
 	struct resource *res = &apu->rv_log_res;
 	struct device *dev = apu->dev;
 
-	dev_info(dev, "stage r: log buffer region %pR\n", res);
+	dev_dbg(dev, "stage r: log buffer region %pR\n", res);
 	if (resource_size(res) < APU_LOG_SIZE) {
-		dev_info(dev, "stage r: log buffer region smaller than %u bytes\n",
-			 APU_LOG_SIZE);
+		dev_dbg(dev, "stage r: log buffer region smaller than %u bytes\n",
+			APU_LOG_SIZE);
 		return -ERANGE;
 	}
 
@@ -1824,21 +1824,21 @@ static int mtk_apu_rv_log_alloc(struct mtk_apu_pwr *apu)
 		return -ERANGE;
 	if (APU_M4U_L1_INDEX(lower_32_bits(apu->rv_log_da)) ==
 	    APU_M4U_L1_INDEX(lower_32_bits(apu->rv_cfg_da))) {
-		dev_info(dev, "stage r: log buffer %pad in the 1 MiB range of the config buffer %pad\n",
-			 &apu->rv_log_da, &apu->rv_cfg_da);
+		dev_dbg(dev, "stage r: log buffer %pad in the 1 MiB range of the config buffer %pad\n",
+			&apu->rv_log_da, &apu->rv_cfg_da);
 		return -ERANGE;
 	}
 
 	apu->rv_log = devm_memremap(dev, res->start, APU_LOG_SIZE, MEMREMAP_WC);
 	if (IS_ERR(apu->rv_log)) {
-		dev_info(dev, "stage r: log buffer not mapped: %ld\n",
-			 PTR_ERR(apu->rv_log));
+		dev_warn_ratelimited(dev, "stage r: log buffer not mapped: %ld\n",
+				     PTR_ERR(apu->rv_log));
 		apu->rv_log = NULL;
 		return -ENOMEM;
 	}
 	memset(apu->rv_log, 0, APU_LOG_SIZE);
-	dev_info(dev, "stage r: log buffer: %u bytes at %pad, zeroed\n",
-		 APU_LOG_SIZE, &apu->rv_log_da);
+	dev_dbg(dev, "stage r: log buffer: %u bytes at %pad, zeroed\n",
+		APU_LOG_SIZE, &apu->rv_log_da);
 
 	return 0;
 }
@@ -1855,8 +1855,8 @@ static void mtk_apu_m4u_map(struct mtk_apu_pwr *apu, dma_addr_t da,
 	u32 pte = mtk_apu_m4u_page(da);
 
 	apu->m4u_l2[i] = cpu_to_le32(pte);
-	dev_info(apu->dev, "stage r: M4U L2[0x%02x] (+0x%03zx) = 0x%08x: IOVA %pad -> PA %pad (%s)\n",
-		 i, i * sizeof(*apu->m4u_l2), pte, &da, &da, what);
+	dev_dbg(apu->dev, "stage r: M4U L2[0x%02x] (+0x%03zx) = 0x%08x: IOVA %pad -> PA %pad (%s)\n",
+		i, i * sizeof(*apu->m4u_l2), pte, &da, &da, what);
 }
 
 /*
@@ -1875,26 +1875,26 @@ static int mtk_apu_m4u_fill(struct mtk_apu_pwr *apu, enum apu_m4u_mode mode)
 			 APU_M4U_PT_BASE_PA_31_7) |
 			FIELD_PREP(APU_M4U_PT_BASE_PA_34_32,
 				   upper_32_bits(apu->m4u_l1_da));
-	dev_info(apu->dev, "stage r: M4U PT_BASE value 0x%08x, IVRP_PADDR value 0x%08x\n",
-		 apu->m4u_ttbr, lower_32_bits(apu->m4u_ivrp_da) |
-		 upper_32_bits(apu->m4u_ivrp_da));
+	dev_dbg(apu->dev, "stage r: M4U PT_BASE value 0x%08x, IVRP_PADDR value 0x%08x\n",
+		apu->m4u_ttbr, lower_32_bits(apu->m4u_ivrp_da) |
+		upper_32_bits(apu->m4u_ivrp_da));
 
 	if (mode == APU_M4U_EMPTY) {
-		dev_info(apu->dev, "stage r: m4u=empty: every level-1 entry 0, the level-2 table not linked\n");
+		dev_dbg(apu->dev, "stage r: m4u=empty: every level-1 entry 0, the level-2 table not linked\n");
 		return 0;
 	}
 
 	if (APU_M4U_L1_INDEX(shm) != i) {
-		dev_info(apu->dev, "stage r: config 0x%08x and share buffer 0x%08x are not in one 1 MiB range\n",
-			 cfg, shm);
+		dev_dbg(apu->dev, "stage r: config 0x%08x and share buffer 0x%08x are not in one 1 MiB range\n",
+			cfg, shm);
 		return -ERANGE;
 	}
 
 	l1e = (lower_32_bits(apu->m4u_l2_da) & APU_M4U_L1_TABLE_ADDR) |
 	      APU_M4U_L1_TABLE;
 	apu->m4u_l1[i] = cpu_to_le32(l1e);
-	dev_info(apu->dev, "stage r: M4U L1[0x%03x] (+0x%04zx) = 0x%08x: level-2 table at %pad\n",
-		 i, i * sizeof(*apu->m4u_l1), l1e, &apu->m4u_l2_da);
+	dev_dbg(apu->dev, "stage r: M4U L1[0x%03x] (+0x%04zx) = 0x%08x: level-2 table at %pad\n",
+		i, i * sizeof(*apu->m4u_l1), l1e, &apu->m4u_l2_da);
 
 	mtk_apu_m4u_map(apu, apu->rv_cfg_da, "config");
 	mtk_apu_m4u_map(apu, apu->rv_shm_da, "share buffer");
@@ -1903,9 +1903,9 @@ static int mtk_apu_m4u_fill(struct mtk_apu_pwr *apu, enum apu_m4u_mode mode)
 	l1e = (lower_32_bits(apu->rv_log_da) & APU_M4U_L1_SECTION_ADDR) |
 	      APU_M4U_L1_SECTION;
 	apu->m4u_l1[i] = cpu_to_le32(l1e);
-	dev_info(apu->dev, "stage r: M4U L1[0x%03x] (+0x%04zx) = 0x%08x: 1 MiB section, IOVA %pad -> PA %pad (log buffer)\n",
-		 i, i * sizeof(*apu->m4u_l1), l1e, &apu->rv_log_da,
-		 &apu->rv_log_da);
+	dev_dbg(apu->dev, "stage r: M4U L1[0x%03x] (+0x%04zx) = 0x%08x: 1 MiB section, IOVA %pad -> PA %pad (log buffer)\n",
+		i, i * sizeof(*apu->m4u_l1), l1e, &apu->rv_log_da,
+		&apu->rv_log_da);
 
 	return 0;
 }
@@ -1914,8 +1914,8 @@ static u32 mtk_apu_m4u_rd(struct mtk_apu_pwr *apu, u32 reg, const char *name)
 {
 	u32 val = readl(apu->m4u + reg);
 
-	dev_info(apu->dev, "stage r: M4U %s (0x%03x) = 0x%08x\n",
-		 name, reg, val);
+	dev_dbg(apu->dev, "stage r: M4U %s (0x%03x) = 0x%08x\n",
+		name, reg, val);
 
 	return val;
 }
@@ -1924,8 +1924,8 @@ static void mtk_apu_m4u_wr(struct mtk_apu_pwr *apu, u32 reg, const char *name,
 			   u32 val)
 {
 	writel(val, apu->m4u + reg);
-	dev_info(apu->dev, "stage r: M4U %s (0x%03x) <- 0x%08x\n",
-		 name, reg, val);
+	dev_dbg(apu->dev, "stage r: M4U %s (0x%03x) <- 0x%08x\n",
+		name, reg, val);
 }
 
 /* an address as the hypervisor and the range invalidate take it */
@@ -1948,13 +1948,13 @@ static int mtk_apu_m4u_cpe_wait(struct mtk_apu_pwr *apu, const char *what)
 	ret = readl_poll_timeout(apu->m4u + APU_M4U_CPE_DONE, val, val,
 				 APU_M4U_CPE_POLL_US, APU_M4U_CPE_TIMEOUT_US);
 	if (ret) {
-		dev_info(apu->dev, "stage r: M4U %s: CPE_DONE (0x%03x) != 0: timeout after %u us, 0x%08x\n",
-			 what, APU_M4U_CPE_DONE, APU_M4U_CPE_TIMEOUT_US, val);
+		dev_warn_ratelimited(apu->dev, "stage r: M4U %s: CPE_DONE (0x%03x) != 0: timeout after %u us, 0x%08x\n",
+				     what, APU_M4U_CPE_DONE, APU_M4U_CPE_TIMEOUT_US, val);
 		return ret;
 	}
-	dev_info(apu->dev, "stage r: M4U %s: CPE_DONE (0x%03x) != 0: ok after %lld us, 0x%08x\n",
-		 what, APU_M4U_CPE_DONE, ktime_us_delta(ktime_get(), start),
-		 val);
+	dev_dbg(apu->dev, "stage r: M4U %s: CPE_DONE (0x%03x) != 0: ok after %lld us, 0x%08x\n",
+		what, APU_M4U_CPE_DONE, ktime_us_delta(ktime_get(), start),
+		val);
 	mtk_apu_m4u_wr(apu, APU_M4U_CPE_DONE, "CPE_DONE", 0);
 
 	return 0;
@@ -1970,9 +1970,9 @@ static void mtk_apu_m4u_type2_query(struct mtk_apu_pwr *apu)
 
 	arm_smccc_smc(APU_HYP_SMC_TYPE2_QUERY, 0, 0, 0, 0, 0, 0, 0, &res);
 	apu->m4u_type2 = res.a0 == APU_HYP_TYPE2_ON;
-	dev_info(apu->dev, "stage r: SMC 0x%08x (hyp-mmu type2 query) returned 0x%lx: type2 %s\n",
-		 APU_HYP_SMC_TYPE2_QUERY, res.a0,
-		 apu->m4u_type2 ? "on" : "off");
+	dev_dbg(apu->dev, "stage r: SMC 0x%08x (hyp-mmu type2 query) returned 0x%lx: type2 %s\n",
+		APU_HYP_SMC_TYPE2_QUERY, res.a0,
+		apu->m4u_type2 ? "on" : "off");
 }
 
 /*
@@ -1987,16 +1987,16 @@ static const char *mtk_apu_m4u_sync_range(struct mtk_apu_pwr *apu, u64 lo,
 	struct arm_smccc_res res;
 
 	if (!apu->m4u_type2) {
-		dev_info(apu->dev, "stage r: type2 off: no SMC 0x%08x, IOVA 0x%09llx-0x%09llx (%s) not pushed\n",
-			 APU_HYP_SMC_TYPE2_SYNC, lo, hi, what);
+		dev_dbg(apu->dev, "stage r: type2 off: no SMC 0x%08x, IOVA 0x%09llx-0x%09llx (%s) not pushed\n",
+			APU_HYP_SMC_TYPE2_SYNC, lo, hi, what);
 		return NULL;
 	}
 
 	arm_smccc_smc(APU_HYP_SMC_TYPE2_SYNC, start, end, APU_HYP_TAB_APU,
 		      0, 0, 0, 0, &res);
-	dev_info(apu->dev, "stage r: SMC 0x%08x (hyp-mmu type2 sync) a1 0x%08x a2 0x%08x a3 %u (IOVA 0x%09llx-0x%09llx, %s) returned 0x%lx\n",
-		 APU_HYP_SMC_TYPE2_SYNC, start, end, APU_HYP_TAB_APU, lo, hi,
-		 what, res.a0);
+	dev_dbg(apu->dev, "stage r: SMC 0x%08x (hyp-mmu type2 sync) a1 0x%08x a2 0x%08x a3 %u (IOVA 0x%09llx-0x%09llx, %s) returned 0x%lx\n",
+		APU_HYP_SMC_TYPE2_SYNC, start, end, APU_HYP_TAB_APU, lo, hi,
+		what, res.a0);
 	if (res.a0)
 		return "M4U hypervisor sync";
 
@@ -2046,9 +2046,9 @@ static const char *mtk_apu_m4u_sec_init(struct mtk_apu_pwr *apu)
 
 	arm_smccc_smc(MTK_SIP_IOMMU_SECURE_CONTROL, APU_M4U_SEC_INIT_ARG,
 		      0, 0, 0, 0, 0, 0, &res);
-	dev_info(apu->dev, "stage r: SMC 0x%08x (M4U secure control) a1 0x%08x (APU, id %u, bank %u, SECURE_BANK_INIT) returned %ld (0x%lx)\n",
-		 (u32)MTK_SIP_IOMMU_SECURE_CONTROL, APU_M4U_SEC_INIT_ARG,
-		 APU_M4U_SEC_ID, APU_M4U_SEC_BANK, (long)res.a0, res.a0);
+	dev_dbg(apu->dev, "stage r: SMC 0x%08x (M4U secure control) a1 0x%08x (APU, id %u, bank %u, SECURE_BANK_INIT) returned %ld (0x%lx)\n",
+		(u32)MTK_SIP_IOMMU_SECURE_CONTROL, APU_M4U_SEC_INIT_ARG,
+		APU_M4U_SEC_ID, APU_M4U_SEC_BANK, (long)res.a0, res.a0);
 
 	return res.a0 ? "M4U secure bank init" : NULL;
 }
@@ -2091,7 +2091,7 @@ static const char *mtk_apu_m4u_init(struct mtk_apu_pwr *apu,
 
 	ctrl = mtk_apu_m4u_rd(apu, APU_M4U_CTRL, "CTRL");
 	if (ctrl & APU_M4U_CTRL_SYNC_INVLDT_EN) {
-		dev_info(apu->dev, "stage r: M4U CTRL bit 3 set: already set up, registers not written, no secure bank init\n");
+		dev_dbg(apu->dev, "stage r: M4U CTRL bit 3 set: already set up, registers not written, no secure bank init\n");
 	} else {
 		ctrl |= APU_M4U_CTRL_MON_EN | APU_M4U_CTRL_SYNC_INVLDT_EN;
 		mtk_apu_m4u_wr(apu, APU_M4U_CTRL, "CTRL", ctrl);
@@ -2116,8 +2116,8 @@ static const char *mtk_apu_m4u_init(struct mtk_apu_pwr *apu,
 	rb[1].exp = ctrl;
 
 	if (mode == APU_M4U_EMPTY) {
-		dev_info(apu->dev, "stage r: m4u=empty: no SMC 0x%08x, no range invalidate\n",
-			 APU_HYP_SMC_TYPE2_SYNC);
+		dev_dbg(apu->dev, "stage r: m4u=empty: no SMC 0x%08x, no range invalidate\n",
+			APU_HYP_SMC_TYPE2_SYNC);
 	} else {
 		/* the entries are out before the hypervisor reads them */
 		wmb();
@@ -2135,18 +2135,18 @@ static const char *mtk_apu_m4u_init(struct mtk_apu_pwr *apu,
 
 	if (apu->m4u_type2) {
 		rb[0].exp = APU_M4U_PT_BASE_HYP;
-		dev_info(apu->dev, "stage r: M4U PT_BASE readback rule: type2 on, the hypervisor's table 0x%08x (written 0x%08x)\n",
-			 APU_M4U_PT_BASE_HYP, apu->m4u_ttbr);
+		dev_dbg(apu->dev, "stage r: M4U PT_BASE readback rule: type2 on, the hypervisor's table 0x%08x (written 0x%08x)\n",
+			APU_M4U_PT_BASE_HYP, apu->m4u_ttbr);
 	} else {
-		dev_info(apu->dev, "stage r: M4U PT_BASE readback rule: type2 off, the value written 0x%08x\n",
-			 apu->m4u_ttbr);
+		dev_dbg(apu->dev, "stage r: M4U PT_BASE readback rule: type2 off, the value written 0x%08x\n",
+			apu->m4u_ttbr);
 	}
 
 	for (i = 0; i < ARRAY_SIZE(rb); i++) {
 		val = readl(apu->m4u + rb[i].reg);
-		dev_info(apu->dev, "stage r: M4U readback %s (0x%03x) = 0x%08x, expected 0x%08x%s\n",
-			 rb[i].name, rb[i].reg, val, rb[i].exp,
-			 val == rb[i].exp ? "" : ": unexpected");
+		dev_dbg(apu->dev, "stage r: M4U readback %s (0x%03x) = 0x%08x, expected 0x%08x%s\n",
+			rb[i].name, rb[i].reg, val, rb[i].exp,
+			val == rb[i].exp ? "" : ": unexpected");
 		if (val != rb[i].exp)
 			bad = true;
 	}
@@ -2171,17 +2171,17 @@ static void mtk_apu_m4u_log_fault(struct mtk_apu_pwr *apu, u32 st, u32 va,
 	else if (apu->rv_log && iova >> 20 == (u64)apu->rv_log_da >> 20)
 		what = "log buffer";
 
-	dev_info(apu->dev, "stage r: M4U fault %u, %lld us after op 11: FAULT_ST1 (0x%03x) = 0x%08x, FAULT_VA (0x%03x) = 0x%08x, INVLD_PA (0x%03x) = 0x%08x, INT_ID (0x%03x) = 0x%08x\n",
-		 apu->m4u_logged, ktime_us_delta(ktime_get(), apu->rv_t_start),
-		 APU_M4U_FAULT_ST1, st, APU_M4U_MMU0_FAULT_VA, va,
-		 APU_M4U_MMU0_INVLD_PA, pa, APU_M4U_MMU0_INT_ID, id);
-	dev_info(apu->dev, "stage r: M4U fault %u: MMU0 translation fault %s, IOVA 0x%09llx (%s), %s, layer %u, PA bits 34:32 = %lu, port %lu\n",
-		 apu->m4u_logged,
-		 st & APU_M4U_FAULT_ST1_MMU0_TF ? "yes" : "no", iova, what,
-		 va & APU_M4U_FAULT_VA_WRITE ? "write" : "read",
-		 va & APU_M4U_FAULT_VA_LAYER ? 1 : 0,
-		 FIELD_GET(APU_M4U_INVLD_PA_34_32, pa),
-		 FIELD_GET(APU_M4U_INT_ID_PORT, id));
+	dev_warn_ratelimited(apu->dev, "stage r: M4U fault %u, %lld us after op 11: FAULT_ST1 (0x%03x) = 0x%08x, FAULT_VA (0x%03x) = 0x%08x, INVLD_PA (0x%03x) = 0x%08x, INT_ID (0x%03x) = 0x%08x\n",
+			     apu->m4u_logged, ktime_us_delta(ktime_get(), apu->rv_t_start),
+			     APU_M4U_FAULT_ST1, st, APU_M4U_MMU0_FAULT_VA, va,
+			     APU_M4U_MMU0_INVLD_PA, pa, APU_M4U_MMU0_INT_ID, id);
+	dev_dbg(apu->dev, "stage r: M4U fault %u: MMU0 translation fault %s, IOVA 0x%09llx (%s), %s, layer %u, PA bits 34:32 = %lu, port %lu\n",
+		apu->m4u_logged,
+		st & APU_M4U_FAULT_ST1_MMU0_TF ? "yes" : "no", iova, what,
+		va & APU_M4U_FAULT_VA_WRITE ? "write" : "read",
+		va & APU_M4U_FAULT_VA_LAYER ? 1 : 0,
+		FIELD_GET(APU_M4U_INVLD_PA_34_32, pa),
+		FIELD_GET(APU_M4U_INT_ID_PORT, id));
 }
 
 /*
@@ -2201,8 +2201,8 @@ static void mtk_apu_m4u_check(struct mtk_apu_pwr *apu)
 	rdy = readl(apu->rpc + APU_RPC_INTF_PWR_RDY);
 	if (!(rdy & APU_RPC_PWR_RDY)) {
 		apu->m4u_off = true;
-		dev_info(apu->dev, "stage r: PWR_RDY = 0x%08x in the INIT wait: the M4U is no longer read\n",
-			 rdy);
+		dev_dbg(apu->dev, "stage r: PWR_RDY = 0x%08x in the INIT wait: the M4U is no longer read\n",
+			rdy);
 		return;
 	}
 
@@ -2229,9 +2229,9 @@ static void mtk_apu_m4u_check(struct mtk_apu_pwr *apu)
 	writel(clr, apu->m4u + APU_M4U_INT_CONTROL0);
 	if (!apu->m4u_clr_logged) {
 		apu->m4u_clr_logged = true;
-		dev_info(apu->dev, "stage r: M4U fault cleared: INT_CONTROL0 (0x%03x) 0x%08x <- 0x%08x, reads 0x%08x\n",
-			 APU_M4U_INT_CONTROL0, ctl, clr,
-			 readl(apu->m4u + APU_M4U_INT_CONTROL0));
+		dev_dbg(apu->dev, "stage r: M4U fault cleared: INT_CONTROL0 (0x%03x) 0x%08x <- 0x%08x, reads 0x%08x\n",
+			APU_M4U_INT_CONTROL0, ctl, clr,
+			readl(apu->m4u + APU_M4U_INT_CONTROL0));
 	}
 }
 
@@ -2313,20 +2313,20 @@ static void mtk_apu_m4u4_log(struct mtk_apu_pwr *apu, ktime_t t,
 		return;
 	apu->m4u4_logged++;
 
-	dev_info(apu->dev, "rv: m4u4 fault %u, %lld us after op 11%s, PWR_RDY 0x%08x: SMC 0x%08x a1 0x%08x (TF_DUMP): a0 %ld (0x%lx) a1 0x%lx a2 0x%lx a3 0x%lx; TLB invalidate all %s\n",
-		 apu->m4u4_serviced, ktime_us_delta(t, apu->rv_t_start),
-		 apu->rv_stop_sent ? " (op 12 sent)" : "", rdy,
-		 (u32)MTK_SIP_IOMMU_SECURE_CONTROL, APU_M4U_SEC_TF_DUMP_ARG,
-		 (long)res->a0, res->a0, res->a1, res->a2, res->a3,
-		 inv ? "timed out" : "done");
-	dev_info(apu->dev, "rv: m4u4 fault %u%s: IOVA 0x%09llx%s, PA 0x%09llx, %s, layer %u, INT_ID 0x%08x: fault id %lu (%s); %s\n",
-		 apu->m4u4_serviced,
-		 res->a0 ? " (a0 not 0: the values may mean nothing)" : "",
-		 iova, new ? " (new)" : "", phys,
-		 va & APU_M4U_FAULT_VA_WRITE ? "write" : "read",
-		 va & APU_M4U_FAULT_VA_LAYER ? 1 : 0, id, fault,
-		 mtk_apu_m4u_tf_fault_name(fault),
-		 mtk_apu_m4u_tf_where(apu, iova));
+	dev_warn_ratelimited(apu->dev, "rv: m4u4 fault %u, %lld us after op 11%s, PWR_RDY 0x%08x: SMC 0x%08x a1 0x%08x (TF_DUMP): a0 %ld (0x%lx) a1 0x%lx a2 0x%lx a3 0x%lx; TLB invalidate all %s\n",
+			     apu->m4u4_serviced, ktime_us_delta(t, apu->rv_t_start),
+			     apu->rv_stop_sent ? " (op 12 sent)" : "", rdy,
+			     (u32)MTK_SIP_IOMMU_SECURE_CONTROL, APU_M4U_SEC_TF_DUMP_ARG,
+			     (long)res->a0, res->a0, res->a1, res->a2, res->a3,
+			     inv ? "timed out" : "done");
+	dev_dbg(apu->dev, "rv: m4u4 fault %u%s: IOVA 0x%09llx%s, PA 0x%09llx, %s, layer %u, INT_ID 0x%08x: fault id %lu (%s); %s\n",
+		apu->m4u4_serviced,
+		res->a0 ? " (a0 not 0: the values may mean nothing)" : "",
+		iova, new ? " (new)" : "", phys,
+		va & APU_M4U_FAULT_VA_WRITE ? "write" : "read",
+		va & APU_M4U_FAULT_VA_LAYER ? 1 : 0, id, fault,
+		mtk_apu_m4u_tf_fault_name(fault),
+		mtk_apu_m4u_tf_where(apu, iova));
 }
 
 /*
@@ -2351,9 +2351,9 @@ static void mtk_apu_m4u4_service(struct mtk_apu_pwr *apu, ktime_t now)
 		apu->m4u4_win_n = 0;
 	}
 	if (++apu->m4u4_win_n > APU_M4U4_STORM_MAX) {
-		dev_info(apu->dev, "rv: m4u4: more than %u interrupts within %u ms, %u serviced in all\n",
-			 APU_M4U4_STORM_MAX, APU_M4U4_STORM_MS,
-			 apu->m4u4_serviced);
+		dev_dbg(apu->dev, "rv: m4u4: more than %u interrupts within %u ms, %u serviced in all\n",
+			APU_M4U4_STORM_MAX, APU_M4U4_STORM_MS,
+			apu->m4u4_serviced);
 		mtk_apu_m4u4_off(apu, "storm guard");
 		return;
 	}
@@ -2373,8 +2373,8 @@ static void mtk_apu_m4u4_service(struct mtk_apu_pwr *apu, ktime_t now)
 	rdy = readl(apu->rpc + APU_RPC_INTF_PWR_RDY);
 	if (!(rdy & APU_RPC_PWR_RDY)) {
 		apu->m4u_off = true;
-		dev_info(apu->dev, "rv: m4u4 interrupt with PWR_RDY = 0x%08x\n",
-			 rdy);
+		dev_dbg(apu->dev, "rv: m4u4 interrupt with PWR_RDY = 0x%08x\n",
+			rdy);
 		mtk_apu_m4u4_off(apu, "the APU is off, not serviced");
 		return;
 	}
@@ -2405,8 +2405,8 @@ static irqreturn_t mtk_apu_m4u4_irq_thread(int irq, void *data)
 
 	if (!atomic_read(&c->count)) {
 		WRITE_ONCE(c->first, now);
-		dev_info(c->dev, "rv: m4u4 interrupt (SPI %lu, IRQ %d) fired; serviced on every interrupt\n",
-			 c->spi, irq);
+		dev_dbg(c->dev, "rv: m4u4 interrupt (SPI %lu, IRQ %d) fired; serviced on every interrupt\n",
+			c->spi, irq);
 	}
 	/* first is out before the count that makes it valid */
 	smp_mb__before_atomic();
@@ -2429,21 +2429,21 @@ static void mtk_apu_m4u4_summary(struct mtk_apu_pwr *apu)
 	/* pairs with the thread: first is read after the count */
 	smp_rmb();
 	if (!n) {
-		dev_info(apu->dev, "stage r: m4u4 interrupt (SPI %lu): count 0, line %s\n",
-			 c->spi, apu->m4u4_on ? "enabled" : "disabled");
+		dev_dbg(apu->dev, "stage r: m4u4 interrupt (SPI %lu): count 0, line %s\n",
+			c->spi, apu->m4u4_on ? "enabled" : "disabled");
 		return;
 	}
 
-	dev_info(apu->dev, "stage r: m4u4 interrupt (SPI %lu): count %u, first at %lld us from op 11, %u serviced (TF_DUMP a0 not 0: %u, invalidate timeouts: %u), %u logged, %u distinct IOVAs, line %s%s\n",
-		 c->spi, n, ktime_us_delta(READ_ONCE(c->first), apu->rv_t_start),
-		 apu->m4u4_serviced, apu->m4u4_dump_err, apu->m4u4_inv_fail,
-		 apu->m4u4_logged, apu->m4u4_nseen,
-		 apu->m4u4_on ? "enabled" : "disabled: ",
-		 apu->m4u4_on ? "" : apu->m4u4_off_why);
+	dev_dbg(apu->dev, "stage r: m4u4 interrupt (SPI %lu): count %u, first at %lld us from op 11, %u serviced (TF_DUMP a0 not 0: %u, invalidate timeouts: %u), %u logged, %u distinct IOVAs, line %s%s\n",
+		c->spi, n, ktime_us_delta(READ_ONCE(c->first), apu->rv_t_start),
+		apu->m4u4_serviced, apu->m4u4_dump_err, apu->m4u4_inv_fail,
+		apu->m4u4_logged, apu->m4u4_nseen,
+		apu->m4u4_on ? "enabled" : "disabled: ",
+		apu->m4u4_on ? "" : apu->m4u4_off_why);
 	for (i = 0; i < apu->m4u4_nseen; i++)
-		dev_info(apu->dev, "stage r: m4u4 IOVA %u: 0x%09llx, %s\n",
-			 i, apu->m4u4_seen[i],
-			 mtk_apu_m4u_tf_where(apu, apu->m4u4_seen[i]));
+		dev_dbg(apu->dev, "stage r: m4u4 IOVA %u: 0x%09llx, %s\n",
+			i, apu->m4u4_seen[i],
+			mtk_apu_m4u_tf_where(apu, apu->m4u4_seen[i]));
 }
 
 /*
@@ -2471,9 +2471,9 @@ static void mtk_apu_m4u_summary(struct mtk_apu_pwr *apu)
 {
 	u32 rdy;
 
-	dev_info(apu->dev, "stage r: M4U: %u fault reads in %lld us after op 11, %u logged\n",
-		 apu->m4u_faults, ktime_us_delta(ktime_get(), apu->rv_t_start),
-		 apu->m4u_logged);
+	dev_dbg(apu->dev, "stage r: M4U: %u fault reads in %lld us after op 11, %u logged\n",
+		apu->m4u_faults, ktime_us_delta(ktime_get(), apu->rv_t_start),
+		apu->m4u_logged);
 
 	if (apu->m4u_off || (apu->rv_state != APU_RV_BOOTING &&
 			     apu->rv_state != APU_RV_RUNNING))
@@ -2499,8 +2499,8 @@ static irqreturn_t mtk_apu_cnt_irq_handler(int irq, void *data)
 	disable_irq_nosync(irq);
 	if (!atomic_read(&c->count)) {
 		WRITE_ONCE(c->first, ktime_get());
-		dev_info(c->dev, "rv: %s interrupt (SPI %lu, IRQ %d) fired; line disabled, nothing read\n",
-			 c->name, c->spi, irq);
+		dev_dbg(c->dev, "rv: %s interrupt (SPI %lu, IRQ %d) fired; line disabled, nothing read\n",
+			c->name, c->spi, irq);
 	}
 	/* first is out before the count that makes it valid */
 	smp_mb__before_atomic();
@@ -2522,10 +2522,10 @@ static void mtk_apu_cnt_irq_enable(struct mtk_apu_pwr *apu)
 		if (i == APU_CNT_IRQ_M4U4)
 			apu->m4u4_on = true;
 		enable_irq(c->irq);
-		dev_info(apu->dev, "stage r: %s interrupt (SPI %lu, IRQ %d) enabled, %s\n",
-			 c->name, c->spi, c->irq,
-			 i == APU_CNT_IRQ_M4U4 ? "serviced on every interrupt" :
-			 "counted only");
+		dev_dbg(apu->dev, "stage r: %s interrupt (SPI %lu, IRQ %d) enabled, %s\n",
+			c->name, c->spi, c->irq,
+			i == APU_CNT_IRQ_M4U4 ? "serviced on every interrupt" :
+			"counted only");
 	}
 }
 
@@ -2538,8 +2538,8 @@ static void mtk_apu_cnt_irq_summary(struct mtk_apu_pwr *apu)
 	for (i = 0; i < APU_CNT_IRQS; i++) {
 		c = &apu->cnt_irq[i];
 		if (c->irq <= 0) {
-			dev_info(apu->dev, "stage r: %s interrupt: not counted, not in the device tree\n",
-				 c->name);
+			dev_dbg(apu->dev, "stage r: %s interrupt: not counted, not in the device tree\n",
+				c->name);
 			continue;
 		}
 		if (i == APU_CNT_IRQ_M4U4) {
@@ -2550,13 +2550,13 @@ static void mtk_apu_cnt_irq_summary(struct mtk_apu_pwr *apu)
 		/* pairs with the handler: first is read after the count */
 		smp_rmb();
 		if (n)
-			dev_info(apu->dev, "stage r: %s interrupt (SPI %lu): count %u, first at %lld us from op 11, line disabled\n",
-				 c->name, c->spi, n,
-				 ktime_us_delta(READ_ONCE(c->first),
+			dev_dbg(apu->dev, "stage r: %s interrupt (SPI %lu): count %u, first at %lld us from op 11, line disabled\n",
+				c->name, c->spi, n,
+				ktime_us_delta(READ_ONCE(c->first),
 						apu->rv_t_start));
 		else
-			dev_info(apu->dev, "stage r: %s interrupt (SPI %lu): count 0\n",
-				 c->name, c->spi);
+			dev_dbg(apu->dev, "stage r: %s interrupt (SPI %lu): count 0\n",
+				c->name, c->spi);
 	}
 }
 
@@ -2582,9 +2582,9 @@ static void mtk_apu_rv_mbox_spare(struct mtk_apu_pwr *apu)
 
 	for (i = 0; i < ARRAY_SIZE(spare); i++) {
 		writel(spare[i].val, apu->mbox + spare[i].reg);
-		dev_info(apu->dev, "stage r: MBOX %s (0x%03x) <- 0x%08x, reads 0x%08x\n",
-			 spare[i].name, spare[i].reg, spare[i].val,
-			 readl(apu->mbox + spare[i].reg));
+		dev_dbg(apu->dev, "stage r: MBOX %s (0x%03x) <- 0x%08x, reads 0x%08x\n",
+			spare[i].name, spare[i].reg, spare[i].val,
+			readl(apu->mbox + spare[i].reg));
 	}
 }
 
@@ -2607,8 +2607,8 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 	/* the RISC-V core and the M4U may keep the addresses: never unload */
 	__module_get(THIS_MODULE);
 
-	dev_info(apu->dev, "stage r: firmware carveout %pR\n", &apu->rv_fw);
-	dev_info(apu->dev, "stage r: m4u=%s\n", mtk_apu_m4u_mode_name[mode]);
+	dev_dbg(apu->dev, "stage r: firmware carveout %pR\n", &apu->rv_fw);
+	dev_dbg(apu->dev, "stage r: m4u=%s\n", mtk_apu_m4u_mode_name[mode]);
 
 	if (mtk_apu_rv_alloc(apu) || mtk_apu_m4u_alloc(apu) ||
 	    mtk_apu_rv_log_alloc(apu))
@@ -2638,25 +2638,25 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 
 	writel(lower_32_bits(apu->rv_cfg_da),
 	       apu->mbox + APU_MBOX_HOST_CONFIG_ADDR);
-	dev_info(apu->dev, "stage r: MBOX_HOST_CONFIG_ADDR (0x%03x) <- 0x%08x\n",
-		 APU_MBOX_HOST_CONFIG_ADDR, lower_32_bits(apu->rv_cfg_da));
+	dev_dbg(apu->dev, "stage r: MBOX_HOST_CONFIG_ADDR (0x%03x) <- 0x%08x\n",
+		APU_MBOX_HOST_CONFIG_ADDR, lower_32_bits(apu->rv_cfg_da));
 
 	writel(APU_MBOX_INBOX_IRQ_MASK_VAL,
 	       apu->mbox + APU_MBOX_INBOX_IRQ_MASK);
-	dev_info(apu->dev, "stage r: INBOX_IRQ_MASK (0x%03x) <- 0x%08x\n",
-		 APU_MBOX_INBOX_IRQ_MASK, APU_MBOX_INBOX_IRQ_MASK_VAL);
+	dev_dbg(apu->dev, "stage r: INBOX_IRQ_MASK (0x%03x) <- 0x%08x\n",
+		APU_MBOX_INBOX_IRQ_MASK, APU_MBOX_INBOX_IRQ_MASK_VAL);
 
 	val = readl(apu->mbox + APU_MBOX_OUTBOX_IRQ);
-	dev_info(apu->dev, "stage r: OUTBOX_IRQ (0x%03x) = 0x%08x\n",
-		 APU_MBOX_OUTBOX_IRQ, val);
+	dev_dbg(apu->dev, "stage r: OUTBOX_IRQ (0x%03x) = 0x%08x\n",
+		APU_MBOX_OUTBOX_IRQ, val);
 	writel(val, apu->mbox + APU_MBOX_OUTBOX_IRQ);
-	dev_info(apu->dev, "stage r: OUTBOX_IRQ (0x%03x) <- 0x%08x (acknowledge)\n",
-		 APU_MBOX_OUTBOX_IRQ, val);
+	dev_dbg(apu->dev, "stage r: OUTBOX_IRQ (0x%03x) <- 0x%08x (acknowledge)\n",
+		APU_MBOX_OUTBOX_IRQ, val);
 
 	apu->rv_state = APU_RV_BOOTING;
 	apu->rv_irq_on = true;
 	enable_irq(apu->rv_irq);
-	dev_info(apu->dev, "stage r: mbox0 IRQ %d enabled\n", apu->rv_irq);
+	dev_dbg(apu->dev, "stage r: mbox0 IRQ %d enabled\n", apu->rv_irq);
 
 	apu->rv_booted = true;
 	for (i = 0; i < ARRAY_SIZE(mtk_apu_pwr_rv_boot_ops); i++) {
@@ -2674,8 +2674,8 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 		a0 = mtk_apu_pwr_sip(op->op, 0);
 		if (op->op == APUSYS_OP_RV_START_MP)
 			apu->rv_t_start = ktime_get();
-		dev_info(apu->dev, "stage r: SMC 0x51e (%lu, 0) %s returned %ld\n",
-			 op->op, op->name, a0);
+		dev_dbg(apu->dev, "stage r: SMC 0x51e (%lu, 0) %s returned %ld\n",
+			op->op, op->name, a0);
 		if (a0 < 0) {
 			stop = op->name;
 			mtk_apu_rv_stop(apu, "boot SMC failed");
@@ -2683,8 +2683,8 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 		}
 	}
 
-	dev_info(apu->dev, "stage r: waiting up to %u s for the INIT IPI, M4U fault registers read every %u ms\n",
-		 APU_RV_INIT_TIMEOUT_MS / 1000, APU_M4U_FAULT_POLL_MS);
+	dev_dbg(apu->dev, "stage r: waiting up to %u s for the INIT IPI, M4U fault registers read every %u ms\n",
+		APU_RV_INIT_TIMEOUT_MS / 1000, APU_M4U_FAULT_POLL_MS);
 	mutex_unlock(&apu->rv_lock);
 
 	mtk_apu_m4u_watch(apu);
@@ -2693,19 +2693,19 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 	mtk_apu_m4u_summary(apu);
 	switch (apu->rv_state) {
 	case APU_RV_BOOTING:
-		dev_info(apu->dev, "stage r: no INIT IPI within %u s of op 11\n",
-			 APU_RV_INIT_TIMEOUT_MS / 1000);
+		dev_warn_ratelimited(apu->dev, "stage r: no INIT IPI within %u s of op 11\n",
+				     APU_RV_INIT_TIMEOUT_MS / 1000);
 		val = mtk_apu_pwr_rd(apu, APU_RPC_INTF_PWR_RDY, "PWR_RDY", -1);
 		if (val & APU_RPC_PWR_RDY) {
-			dev_info(apu->dev, "stage r: INBOX_IRQ (0x%03x) = 0x%08x\n",
-				 APU_MBOX_INBOX_IRQ,
-				 readl(apu->mbox + APU_MBOX_INBOX_IRQ));
-			dev_info(apu->dev, "stage r: OUTBOX_IRQ (0x%03x) = 0x%08x\n",
-				 APU_MBOX_OUTBOX_IRQ,
-				 readl(apu->mbox + APU_MBOX_OUTBOX_IRQ));
-			dev_info(apu->dev, "stage r: RV_PWR_STA_FLG (0x%03x) = 0x%08x\n",
-				 APU_MBOX_RV_PWR_STA_FLG,
-				 readl(apu->mbox + APU_MBOX_RV_PWR_STA_FLG));
+			dev_dbg(apu->dev, "stage r: INBOX_IRQ (0x%03x) = 0x%08x\n",
+				APU_MBOX_INBOX_IRQ,
+				readl(apu->mbox + APU_MBOX_INBOX_IRQ));
+			dev_dbg(apu->dev, "stage r: OUTBOX_IRQ (0x%03x) = 0x%08x\n",
+				APU_MBOX_OUTBOX_IRQ,
+				readl(apu->mbox + APU_MBOX_OUTBOX_IRQ));
+			dev_dbg(apu->dev, "stage r: RV_PWR_STA_FLG (0x%03x) = 0x%08x\n",
+				APU_MBOX_RV_PWR_STA_FLG,
+				readl(apu->mbox + APU_MBOX_RV_PWR_STA_FLG));
 		}
 		stop = "INIT wait";
 		why = "no INIT IPI";
@@ -2719,13 +2719,13 @@ static const char *mtk_apu_pwr_stage_r(struct mtk_apu_pwr *apu)
 			why = "m4u=empty: diagnosis done";
 			break;
 		}
-		dev_info(apu->dev, "stage r: RISC-V %s; deep idle is answered when the firmware asks, the final counts are logged at the end of the window (deep idle done, or %u s after INIT)\n",
-			 mtk_apu_pwr_rv_state_name[apu->rv_state],
-			 APU_RV_DEEP_IDLE_TIMEOUT_MS / 1000);
+		dev_dbg(apu->dev, "stage r: RISC-V %s; deep idle is answered when the firmware asks, the final counts are logged at the end of the window (deep idle done, or %u s after INIT)\n",
+			mtk_apu_pwr_rv_state_name[apu->rv_state],
+			APU_RV_DEEP_IDLE_TIMEOUT_MS / 1000);
 		break;
 	}
 
-	dev_info(apu->dev, "stage r: INIT wait over: read the BL31 log now, /sys/kernel/debug/mtk-atf-log and /sys/kernel/debug/mtk-atf-log-runtime\n");
+	dev_dbg(apu->dev, "stage r: INIT wait over: read the BL31 log now, /sys/kernel/debug/mtk-atf-log and /sys/kernel/debug/mtk-atf-log-runtime\n");
 	if (why)
 		mtk_apu_rv_stop(apu, why);
 out:
@@ -2746,11 +2746,11 @@ static void mtk_apu_pwr_summary(struct mtk_apu_pwr *apu, const char *stop)
 			strscpy(v[i], "-");
 	}
 
-	dev_info(apu->dev,
-		 "stage %c %s%s: SPM2APU_CON before %s after %s; PWR_RDY before %s, wake %s, after %s\n",
-		 apu->cur, stop ? "stopped at " : "done", stop ?: "",
-		 v[V_SPM_BEFORE], v[V_SPM_AFTER], v[V_RDY_BEFORE],
-		 v[V_RDY_WAKE], v[V_RDY_AFTER]);
+	dev_dbg(apu->dev,
+		"stage %c %s%s: SPM2APU_CON before %s after %s; PWR_RDY before %s, wake %s, after %s\n",
+		apu->cur, stop ? "stopped at " : "done", stop ?: "",
+		v[V_SPM_BEFORE], v[V_SPM_AFTER], v[V_RDY_BEFORE],
+		v[V_RDY_WAKE], v[V_RDY_AFTER]);
 }
 
 static int mtk_apu_pwr_run(struct mtk_apu_pwr *apu, enum apu_stage stage)
@@ -2760,19 +2760,19 @@ static int mtk_apu_pwr_run(struct mtk_apu_pwr *apu, enum apu_stage stage)
 	apu->cur = mtk_apu_pwr_stage_name[stage];
 	apu->last_stop = NULL;
 	memset(apu->have, 0, sizeof(apu->have));
-	dev_info(apu->dev, "stage %c: start\n", apu->cur);
+	dev_dbg(apu->dev, "stage %c: start\n", apu->cur);
 
 	mtk_apu_pwr_stage_a(apu);
 	if (stage == APU_STAGE_B) {
 		stop = mtk_apu_pwr_stage_b(apu);
 	} else if (stage == APU_STAGE_W) {
 		if (apu->val[V_RDY_BEFORE] & APU_RPC_PWR_RDY) {
-			dev_info(apu->dev, "stage w refused: PWR_RDY bit 0 = 1; w needs a fresh RPC, not woken in this boot\n");
+			dev_dbg(apu->dev, "stage w refused: PWR_RDY bit 0 = 1; w needs a fresh RPC, not woken in this boot\n");
 			apu->last_stop = "refused, PWR_RDY bit 0 = 1";
 			return -EPERM;
 		}
 		if (apu->wake_sent) {
-			dev_info(apu->dev, "stage w refused: a wake was already sent in this boot; w needs a fresh RPC\n");
+			dev_dbg(apu->dev, "stage w refused: a wake was already sent in this boot; w needs a fresh RPC\n");
 			apu->last_stop = "refused, a wake was already sent";
 			return -EPERM;
 		}
@@ -2781,7 +2781,7 @@ static int mtk_apu_pwr_run(struct mtk_apu_pwr *apu, enum apu_stage stage)
 			apu->w_ok = true;
 	} else if (stage == APU_STAGE_R) {
 		if (!(apu->val[V_RDY_BEFORE] & APU_RPC_PWR_RDY)) {
-			dev_info(apu->dev, "stage r refused: PWR_RDY bit 0 = 0, the APU is asleep\n");
+			dev_dbg(apu->dev, "stage r refused: PWR_RDY bit 0 = 0, the APU is asleep\n");
 			apu->last_stop = "refused, PWR_RDY bit 0 = 0";
 			return -EPERM;
 		}
@@ -2849,17 +2849,17 @@ static int mtk_apu_pwr_r_resources(struct mtk_apu_pwr *apu)
 
 	if (!apu->mbox || !apu->m4u || apu->rv_irq <= 0 ||
 	    !apu->rv_pool || !apu->rv_have_log) {
-		dev_info(dev, "stage r refused: the device tree gives no%s%s%s%s%s\n",
-			 apu->mbox ? "" : " mailbox,",
-			 apu->m4u ? "" : " M4U normal bank,",
-			 apu->rv_irq > 0 ? "" : " mbox0 interrupt,",
-			 apu->rv_pool ? "" : " memory-region,",
-			 apu->rv_have_log ? "" : " log buffer memory-region");
+		dev_dbg(dev, "stage r refused: the device tree gives no%s%s%s%s%s\n",
+			apu->mbox ? "" : " mailbox,",
+			apu->m4u ? "" : " M4U normal bank,",
+			apu->rv_irq > 0 ? "" : " mbox0 interrupt,",
+			apu->rv_pool ? "" : " memory-region,",
+			apu->rv_have_log ? "" : " log buffer memory-region");
 		return -ENODEV;
 	}
 	if (!apu->rv_have_fw) {
-		dev_info(dev, "stage r refused: no %s carveout, the boot loader has not preloaded the RISC-V firmware\n",
-			 APU_RV_FW_COMPATIBLE);
+		dev_dbg(dev, "stage r refused: no %s carveout, the boot loader has not preloaded the RISC-V firmware\n",
+			APU_RV_FW_COMPATIBLE);
 		return -ENODEV;
 	}
 
@@ -2874,33 +2874,33 @@ static int mtk_apu_pwr_refuse(struct mtk_apu_pwr *apu, enum apu_stage stage,
 	int ret;
 
 	if (stage == APU_STAGE_W && apu->w_used) {
-		dev_info(dev, "stage w refused: w runs once per boot and has already run\n");
+		dev_dbg(dev, "stage w refused: w runs once per boot and has already run\n");
 		return -EPERM;
 	}
 
 	if ((stage == APU_STAGE_B || stage == APU_STAGE_W) && apu->r_used) {
-		dev_info(dev, "stage %s refused: stage r has started, the RISC-V firmware owns the APU power\n",
-			 arg);
+		dev_dbg(dev, "stage %s refused: stage r has started, the RISC-V firmware owns the APU power\n",
+			arg);
 		return -EPERM;
 	}
 
 	if (stage == APU_STAGE_R) {
 		if (apu->r_used) {
-			dev_info(dev, "stage r refused: r runs once per boot and has already run\n");
+			dev_dbg(dev, "stage r refused: r runs once per boot and has already run\n");
 			return -EPERM;
 		}
 		ret = mtk_apu_pwr_r_resources(apu);
 		if (ret)
 			return ret;
 		if (!apu->w_ok) {
-			dev_info(dev, "stage r refused: needs a successful stage w in this boot (CG_EN right after a fresh wake)\n");
+			dev_dbg(dev, "stage r refused: needs a successful stage w in this boot (CG_EN right after a fresh wake)\n");
 			return -EPERM;
 		}
 	}
 
 	if (stage != APU_STAGE_A && apu->locked) {
-		dev_info(dev, "stage %s refused: stage %c stopped on a failure, run stage a first\n",
-			 arg, mtk_apu_pwr_stage_name[apu->last]);
+		dev_dbg(dev, "stage %s refused: stage %c stopped on a failure, run stage a first\n",
+			arg, mtk_apu_pwr_stage_name[apu->last]);
 		return -EPERM;
 	}
 
@@ -2922,8 +2922,8 @@ static ssize_t stage_store(struct device *dev, struct device_attribute *attr,
 	stage = mtk_apu_pwr_stage_of_arg[ret];
 
 	if (stage == APU_STAGE_RPC_SLEEP) {
-		dev_info(dev, "stage %s refused: removed, it wrote the RPC directly; RPC writes are secure-only\n",
-			 arg);
+		dev_dbg(dev, "stage %s refused: removed, it wrote the RPC directly; RPC writes are secure-only\n",
+			arg);
 		return -EPERM;
 	}
 
@@ -2931,14 +2931,14 @@ static ssize_t stage_store(struct device *dev, struct device_attribute *attr,
 		return -EAGAIN;
 
 	if (!mutex_trylock(&apu->lock)) {
-		dev_info(dev, "stage %s refused: another stage is running\n",
-			 arg);
+		dev_dbg(dev, "stage %s refused: another stage is running\n",
+			arg);
 		return -EBUSY;
 	}
 
 	if (stage != APU_STAGE_A && apu->auto_started) {
-		dev_info(dev, "stage %s refused: the automatic run (autostart) has run stage w in this boot\n",
-			 arg);
+		dev_dbg(dev, "stage %s refused: the automatic run (autostart) has run stage w in this boot\n",
+			arg);
 		ret = -EPERM;
 	} else {
 		ret = mtk_apu_pwr_refuse(apu, stage, arg);
@@ -2975,8 +2975,8 @@ static void mtk_apu_auto_work(struct work_struct *work)
 			return;
 		}
 		apu->auto_due = true;
-		dev_info(dev, "autostart: boot complete, stages w and r in %u s\n",
-			 autostart_delay);
+		dev_dbg(dev, "autostart: boot complete, stages w and r in %u s\n",
+			autostart_delay);
 		queue_delayed_work(system_freezable_wq, &apu->auto_work,
 				   (unsigned long)autostart_delay * HZ);
 		return;
@@ -2985,22 +2985,22 @@ static void mtk_apu_auto_work(struct work_struct *work)
 	mutex_lock(&apu->lock);
 
 	if (!READ_ONCE(autostart)) {
-		dev_info(dev, "autostart: switched off (autostart=0): nothing run\n");
+		dev_dbg(dev, "autostart: switched off (autostart=0): nothing run\n");
 		goto unlock;
 	}
 
 	/* the once-per-boot rules of "stage", and what r will need */
 	if (mtk_apu_pwr_refuse(apu, APU_STAGE_W, "w") ||
 	    mtk_apu_pwr_r_resources(apu)) {
-		dev_info(dev, "autostart: skipped, see the refusal above: nothing run\n");
+		dev_dbg(dev, "autostart: skipped, see the refusal above: nothing run\n");
 		goto unlock;
 	}
 
 	/* the RPC registers are readable in any state */
 	rdy = readl(apu->rpc + APU_RPC_INTF_PWR_RDY);
 	if ((rdy & APU_RPC_PWR_RDY) || apu->wake_sent) {
-		dev_info(dev, "autostart: skipped, PWR_RDY 0x%08x%s; the run needs an APU never woken in this boot: nothing run\n",
-			 rdy, apu->wake_sent ? ", a wake was sent in this boot" : "");
+		dev_dbg(dev, "autostart: skipped, PWR_RDY 0x%08x%s; the run needs an APU never woken in this boot: nothing run\n",
+			rdy, apu->wake_sent ? ", a wake was sent in this boot" : "");
 		goto unlock;
 	}
 
@@ -3010,7 +3010,7 @@ static void mtk_apu_auto_work(struct work_struct *work)
 	WRITE_ONCE(apu->auto_active, true);
 	__pm_stay_awake(apu->auto_ws);
 	mutex_unlock(&apu->rv_lock);
-	dev_info(dev, "autostart: stages w and r; system sleep held off until the deep idle is done or the run stops\n");
+	dev_dbg(dev, "autostart: stages w and r; system sleep held off until the deep idle is done or the run stops\n");
 
 	ret = mtk_apu_pwr_run(apu, APU_STAGE_W);
 	if (!ret) {
@@ -3044,7 +3044,7 @@ static int mtk_apu_pwr_prepare(struct device *dev)
 	if (!READ_ONCE(apu->auto_active))
 		return 0;
 
-	dev_info(dev, "autostart: the run is not over (no deep idle yet): system sleep refused\n");
+	dev_warn_ratelimited(dev, "autostart: the run is not over (no deep idle yet): system sleep refused\n");
 	return -EBUSY;
 }
 
@@ -3075,8 +3075,8 @@ static ssize_t m4u_store(struct device *dev, struct device_attribute *attr,
 	if (!mutex_trylock(&apu->lock))
 		return -EBUSY;
 	WRITE_ONCE(apu->m4u_mode, ret);
-	dev_info(dev, "m4u=%s%s\n", mtk_apu_m4u_mode_name[ret],
-		 apu->r_used ? " (stage r has already run in this boot)" : "");
+	dev_dbg(dev, "m4u=%s%s\n", mtk_apu_m4u_mode_name[ret],
+		apu->r_used ? " (stage r has already run in this boot)" : "");
 	mutex_unlock(&apu->lock);
 
 	return count;
@@ -3121,7 +3121,7 @@ static int mtk_apu_auto_probe(struct mtk_apu_pwr *apu)
 	int ret;
 
 	if (!autostart) {
-		dev_info(dev, "APU not touched; autostart=0: write a, b, w or r to \"stage\" to run a stage\n");
+		dev_dbg(dev, "APU not touched; autostart=0: write a, b, w or r to \"stage\" to run a stage\n");
 		return 0;
 	}
 
@@ -3139,8 +3139,8 @@ static int mtk_apu_auto_probe(struct mtk_apu_pwr *apu)
 		return ret;
 	queue_delayed_work(system_freezable_wq, &apu->auto_work, 0);
 
-	dev_info(dev, "APU not touched yet; autostart: stages w and r %u s after the boot has completed\n",
-		 autostart_delay);
+	dev_dbg(dev, "APU not touched yet; autostart: stages w and r %u s after the boot has completed\n",
+		autostart_delay);
 
 	return 0;
 }
@@ -3171,8 +3171,8 @@ static int mtk_apu_cnt_irq_probe(struct platform_device *pdev,
 			return irq;
 		if (irq <= 0) {
 			if (irq != -ENXIO)
-				dev_info(dev, "stage r: %s interrupt not counted: %d\n",
-					 c->name, irq);
+				dev_dbg(dev, "stage r: %s interrupt not counted: %d\n",
+					c->name, irq);
 			continue;
 		}
 
@@ -3194,8 +3194,8 @@ static int mtk_apu_cnt_irq_probe(struct platform_device *pdev,
 					       mtk_apu_cnt_irq_handler,
 					       IRQF_NO_AUTOEN, label, c);
 		if (ret) {
-			dev_info(dev, "stage r: %s interrupt (SPI %lu, IRQ %d) not requested: %d\n",
-				 c->name, c->spi, irq, ret);
+			dev_dbg(dev, "stage r: %s interrupt (SPI %lu, IRQ %d) not requested: %d\n",
+				c->name, c->spi, irq, ret);
 			continue;
 		}
 		c->irq = irq;
@@ -3285,14 +3285,14 @@ static int mtk_apu_rv_probe(struct platform_device *pdev,
 		of_node_put(np);
 	}
 
-	dev_info(dev, "stage r: mailbox %s, M4U normal bank %s, mbox0 IRQ %d, buffer pool %s, log buffer region %s, firmware carveout %s\n",
-		 apu->mbox ? "mapped" : "not described",
-		 apu->m4u ? "mapped" : "not described", apu->rv_irq,
-		 apu->rv_pool ? "attached" : "not described",
-		 apu->rv_have_log ? "found" : "not described",
-		 apu->rv_have_fw ? "found" : "not found");
-	dev_info(dev, "stage r: %d of %zu counted interrupts requested\n",
-		 ncnt, APU_CNT_IRQS);
+	dev_dbg(dev, "stage r: mailbox %s, M4U normal bank %s, mbox0 IRQ %d, buffer pool %s, log buffer region %s, firmware carveout %s\n",
+		apu->mbox ? "mapped" : "not described",
+		apu->m4u ? "mapped" : "not described", apu->rv_irq,
+		apu->rv_pool ? "attached" : "not described",
+		apu->rv_have_log ? "found" : "not described",
+		apu->rv_have_fw ? "found" : "not found");
+	dev_dbg(dev, "stage r: %d of %zu counted interrupts requested\n",
+		ncnt, APU_CNT_IRQS);
 
 	return 0;
 }
@@ -3319,8 +3319,8 @@ static int mtk_apu_pwr_probe(struct platform_device *pdev)
 
 	apu->spm = syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,spm");
 	if (IS_ERR(apu->spm)) {
-		dev_info(dev, "no SPM regmap (%ld), SPM2APU_CON will not be read\n",
-			 PTR_ERR(apu->spm));
+		dev_dbg(dev, "no SPM regmap (%ld), SPM2APU_CON will not be read\n",
+			PTR_ERR(apu->spm));
 		apu->spm = NULL;
 	}
 
@@ -3331,7 +3331,7 @@ static int mtk_apu_pwr_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, apu);
 
 	if (boot_cycle)
-		dev_info(dev, "boot_cycle ignored: see autostart and \"stage\"\n");
+		dev_dbg(dev, "boot_cycle ignored: see autostart and \"stage\"\n");
 
 	return mtk_apu_auto_probe(apu);
 }
