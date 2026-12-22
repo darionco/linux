@@ -637,26 +637,16 @@ static const struct tee_task_cpu_affinity big_core_affinity = {
 
 static int tee_supp_release(struct inode *inode, struct file *filp)
 {
-	int r;
-	struct tee *tee;
 	struct tee_context *ctx = filp->private_data;
 
-	tee = ctx->tee;
-	r = tee_ctx_common_release(inode, ctx);
-	if (r != 0)
-		return r;
+	tee_supp_detach(ctx->tee);
 
-	if (WARN_ON(!tee) || WARN_ON(!(tee->rpc)))
-		return -1;
-
-	atomic_sub(1, &tee->rpc->used);
-	return 0;
+	return tee_ctx_common_release(inode, ctx);
 }
 
 static int tee_supp_open(struct inode *inode, struct file *filp)
 {
 	int ret;
-	struct tee *tee;
 	struct tee_context *ctx;
 
 	struct miscdevice *misc = (struct miscdevice *) filp->private_data;
@@ -665,25 +655,15 @@ static int tee_supp_open(struct inode *inode, struct file *filp)
 	if (ctx == NULL)
 		return -1;
 
-	tee = ctx->tee;
-	if (WARN_ON(!tee->rpc)) {
-		ret = -1;
-		goto error;
-	}
-
-	if (atomic_add_return(1, &tee->rpc->used) > 1) {
-		ret = -EBUSY;
+	ret = tee_supp_attach(ctx->tee);
+	if (ret) {
 		pr_warn("Only one daemon is allowed\n");
-		atomic_sub(1, &tee->rpc->used);
-		goto error;
+		tee_context_destroy(ctx);
+		return ret;
 	}
 
 	filp->private_data = ctx;
 	return 0;
-
-error:
-	tee_context_destroy(ctx);
-	return ret;
 }
 
 static int tee_ctx_open(struct inode *inode, struct file *filp)

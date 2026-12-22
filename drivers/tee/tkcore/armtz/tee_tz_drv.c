@@ -201,8 +201,7 @@ static void handle_rpc_func_cmd_to_supplicant(struct tee_tz *ptee,
 
 	ret = tee_supp_cmd(ptee->tee, TEE_RPC_ICMD_INVOKE,
 			   &inv, sizeof(inv));
-	if (ret == TEEC_RPC_OK)
-		arg->ret = inv.res;
+	arg->ret = ret == TEEC_RPC_OK ? inv.res : TEEC_ERROR_COMMUNICATION;
 
 	for (n = 0; n < arg->num_params; n++) {
 		switch (params[n].attr & TEESMC_ATTR_TYPE_MASK) {
