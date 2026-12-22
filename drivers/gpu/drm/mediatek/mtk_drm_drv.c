@@ -50,18 +50,6 @@
 bool mtk_drm_cmd_te_sync;
 
 /*
- * Asynchronous (cursor) plane updates write the layer registers of a
- * command mode CRTC without the shadow registers and send a frame of their
- * own for them. A frame with a half written layer and a frame that was never
- * requested by the compositor are both possible; off, the cursor goes through
- * an ordinary atomic commit (one frame per commit, after the previous one).
- */
-bool mtk_drm_cmd_async_cursor;
-module_param_named(cmd_async_cursor, mtk_drm_cmd_async_cursor, bool, 0644);
-MODULE_PARM_DESC(cmd_async_cursor,
-		 "Command mode: allow asynchronous cursor plane updates (default N)");
-
-/*
  * As drm_atomic_helper_commit_tail_rpm(), but wait for the page flips
  * instead of the next vblank: the CRTC completes a flip once the hardware
  * has taken the new configuration. A command mode CRTC counts vblanks with
