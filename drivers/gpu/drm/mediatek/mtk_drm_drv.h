@@ -51,9 +51,11 @@ struct mtk_mmsys_driver_data {
 	bool shadow_register;
 	/*
 	 * The display keeps its own frame memory (command mode panel): a
-	 * frame is sent only on request, framebuffers need a dirty callback.
+	 * frame is sent only on request. Framebuffers need a dirty callback,
+	 * a commit waits for its page flips instead of the next vblank, and
+	 * sync objects are offered (see mtk_drm_bind()).
 	 */
-	bool fb_dirty;
+	bool cmd_mode;
 	unsigned int mmsys_id;
 	unsigned int mmsys_dev_num;
 
