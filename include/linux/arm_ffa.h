@@ -511,7 +511,18 @@ struct ffa_notifier_ops {
 			   u16 vcpu);
 };
 
+/**
+ * struct ffa_ops - operations of the driver that provides an FF-A device
+ * @owner: module that has to stay loaded for the device to exist. A driver that
+ *	   cannot give its device back holds a reference on it while bound.
+ * @info_ops: version and partition information
+ * @msg_ops: messages to the partition
+ * @mem_ops: memory sharing
+ * @cpu_ops: running a vCPU of the partition
+ * @notifier_ops: notifications
+ */
 struct ffa_ops {
+	struct module *owner;
 	const struct ffa_info_ops *info_ops;
 	const struct ffa_msg_ops *msg_ops;
 	const struct ffa_mem_ops *mem_ops;

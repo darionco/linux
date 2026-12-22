@@ -1667,6 +1667,7 @@ static const struct ffa_notifier_ops ffa_drv_notifier_ops = {
 };
 
 static const struct ffa_ops ffa_drv_ops = {
+	.owner = THIS_MODULE,
 	.info_ops = &ffa_drv_info_ops,
 	.msg_ops = &ffa_drv_msg_ops,
 	.mem_ops = &ffa_drv_mem_ops,
