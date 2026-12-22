@@ -1454,8 +1454,10 @@ static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
 	int ret;
 
 	ret = mtk_dsi_poweron(dsi);
-	if (ret < 0)
+	if (ret < 0) {
 		drm_err(drm, "failed to power on dsi\n");
+		return;
+	}
 
 	mtk_dsi_link_get(dsi);
 	mtk_dsi_lane_ready(dsi);
@@ -1922,6 +1924,16 @@ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
 
 	/* from here to the end no frame starts between these registers */
 	mtk_dsi_link_get(dsi);
+
+	/*
+	 * Without its clocks the controller takes no command. Worse, preparing
+	 * the lanes here would make the next power on skip that step. A panel
+	 * can get here late, e.g. with a brightness change during screen off.
+	 */
+	if (mtk_dsi_is_cmd_mode(dsi) && !dsi->refcount) {
+		mtk_dsi_link_put(dsi);
+		return -ESHUTDOWN;
+	}
 
 	dsi_mode = readl(dsi->regs + DSI_MODE_CTRL);
 	if (dsi_mode & MODE) {
