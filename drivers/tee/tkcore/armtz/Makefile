@@ -4,17 +4,7 @@
 
 obj-$(CONFIG_TRUSTKERNEL_TEE_SUPPORT) += tkcore_drv.o
 
-ifneq ($(DEVICE_MODULES_PATH),)
-TKCORE_ROOT := $(DEVICE_MODULES_PATH)/drivers/tee/tkcore
-else
-TKCORE_ROOT := $(srctree)/drivers/tee/tkcore
-endif
-
-ccflags-y += \
-	-I$(TKCORE_ROOT)/include/arm_common \
-	-I$(TKCORE_ROOT)/include/linux \
-	-I$(TKCORE_ROOT)/include \
-	-I$(TKCORE_ROOT)/core
+ccflags-y += -I$(src)/../include -I$(src)/../core
 
 tkcore_drv-y := \
 	tee_tz_drv.o \
