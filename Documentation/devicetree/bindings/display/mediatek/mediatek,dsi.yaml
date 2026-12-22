@@ -19,6 +19,17 @@ description: |
 allOf:
   - $ref: /schemas/display/dsi-controller.yaml#
 
+  # The display domain of MT6878 is not described, it stays on.
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: mediatek,mt6878-dsi
+    then:
+      required:
+        - power-domains
+
 properties:
   compatible:
     oneOf:
@@ -36,6 +47,10 @@ properties:
           - const: mediatek,mt8173-dsi
       - items:
           - enum:
+              - mediatek,mt6878-dsi
+          - const: mediatek,mt8186-dsi
+      - items:
+          - enum:
               - mediatek,mt8195-dsi
               - mediatek,mt8365-dsi
           - const: mediatek,mt8183-dsi
@@ -50,16 +65,20 @@ properties:
     maxItems: 1
 
   clocks:
+    minItems: 3
     items:
       - description: Engine Clock
       - description: Digital Clock
       - description: HS Clock
+      - description: DSC Clock
 
   clock-names:
+    minItems: 3
     items:
       - const: engine
       - const: digital
       - const: hs
+      - const: dsc
 
   resets:
     maxItems: 1
@@ -97,11 +116,25 @@ properties:
       - port@0
       - port@1
 
+  mediatek,dsc-wrap:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle of the syscon of the DSC encoder wrapper feeding this DSI
+      output. Needed on MT6878, where the encoder sits outside the DSI
+      controller.
+
+  pinctrl-0:
+    maxItems: 1
+    description: Pins of the optional tearing-effect input of a command mode panel
+
+  pinctrl-names:
+    items:
+      - const: default
+
 required:
   - compatible
   - reg
   - interrupts
-  - power-domains
   - clocks
   - clock-names
   - phys

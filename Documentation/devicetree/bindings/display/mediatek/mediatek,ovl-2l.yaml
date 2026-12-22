@@ -26,6 +26,7 @@ properties:
           - mediatek,mt8192-disp-ovl-2l
       - items:
           - enum:
+              - mediatek,mt6878-disp-ovl-2l
               - mediatek,mt8186-disp-ovl-2l
           - const: mediatek,mt8192-disp-ovl-2l
 
@@ -98,9 +99,21 @@ required:
   - compatible
   - reg
   - interrupts
-  - power-domains
   - clocks
-  - iommus
+
+allOf:
+  # The display domain of MT6878 is not described, it stays on, and the
+  # overlay can read physical addresses.
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: mediatek,mt6878-disp-ovl-2l
+    then:
+      required:
+        - power-domains
+        - iommus
 
 additionalProperties: false
 
