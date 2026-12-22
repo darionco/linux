@@ -911,6 +911,13 @@ static int lvts_calibration_init(struct device *dev, struct lvts_ctrl *lvts_ctrl
 	int i, ret;
 	u32 gt;
 
+	/*
+	 * Without efuse cells a firmware configured controller is converted
+	 * with its own calibration, see lvts_ctrl_fw_init().
+	 */
+	if (!efuse_calibration)
+		return lvts_data->fw_configured ? 0 : -ENODATA;
+
 	/* A zero value for gt means that device has invalid efuse data */
 	gt = (((u32 *)efuse_calibration)[0] >> lvts_data->gt_calib_bit_offset) & 0xff;
 
@@ -994,13 +1001,15 @@ static int lvts_calibration_read(struct device *dev, struct lvts_domain *lvts_td
 static int lvts_golden_temp_init(struct device *dev, u8 *calib,
 				 const struct lvts_data *lvts_data)
 {
-	u32 gt;
+	u32 gt = 0;
 
 	/*
 	 * The golden temp information is contained in the first 32-bit
-	 * word  of efuse data at a specific bit offset.
+	 * word  of efuse data at a specific bit offset. Without efuse
+	 * cells the default is used.
 	 */
-	gt = (((u32 *)calib)[0] >> lvts_data->gt_calib_bit_offset) & 0xff;
+	if (calib)
+		gt = (((u32 *)calib)[0] >> lvts_data->gt_calib_bit_offset) & 0xff;
 
 	/* A zero value for gt means that device has invalid efuse data */
 	if (gt && gt < LVTS_GOLDEN_TEMP_MAX)
@@ -1010,7 +1019,8 @@ static int lvts_golden_temp_init(struct device *dev, u8 *calib,
 
 	golden_temp_offset = golden_temp * 500 + lvts_data->temp_offset;
 
-	dev_info(dev, "%sgolden temp=%d\n", gt ? "" : "fake ", golden_temp);
+	dev_info(dev, "%sgolden temp=%d\n",
+		 gt ? "" : calib ? "fake " : "default ", golden_temp);
 
 	return 0;
 }
@@ -1502,9 +1512,17 @@ static void lvts_ctrl_fw_init(struct device *dev, struct lvts_ctrl *lvts_ctrl,
 		 */
 		edata = readl(lvts_edata[i]) & GENMASK(20, 0);
 		if (edata && edata != calib) {
-			dev_warn(dev, "sensor %d: firmware calibration %u, efuse %u; using the firmware one\n",
-				 lvts_sensor->dt_id, edata, calib);
+			if (calib)
+				dev_warn(dev, "sensor %d: firmware calibration %u, efuse %u; using the firmware one\n",
+					 lvts_sensor->dt_id, edata, calib);
 			calib = edata;
+		}
+
+		if (!calib) {
+			dev_warn(dev, "sensor %d: no calibration, skipped\n",
+				 lvts_sensor->dt_id);
+			lvts_ctrl->valid_sensor_mask &= ~BIT(i);
+			continue;
 		}
 
 		lvts_sensor->coeff = lvts_data->ops->lvts_sensor_coeff(calib);
