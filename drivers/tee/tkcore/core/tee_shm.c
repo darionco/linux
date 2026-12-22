@@ -234,7 +234,7 @@ static struct tee_shm *shm_from_paddr(struct tee *tee, void *paddr)
 		this_addr = (void *) (unsigned long) shm->static_shm.paddr;
 
 		if (this_addr == paddr) {
-			if (WARN_ON(shm->shm_name != 0))
+			if (shm->shm_name != 0)
 				return NULL;
 
 			return shm;
@@ -248,7 +248,7 @@ static struct tee_shm *shm_from_name(struct tee *tee, unsigned long shm_name)
 {
 	struct tee_shm *shm;
 
-	if (WARN_ON(shm_name == 0 || shm_name >= 1024))
+	if (shm_name == 0 || shm_name >= 1024)
 		return NULL;
 
 	if (list_empty(&tee->list_rpc_shm))
