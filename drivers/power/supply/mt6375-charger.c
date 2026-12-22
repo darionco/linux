@@ -73,6 +73,8 @@ enum {
  * charge currents stay below stock for every port type.
  */
 #define MT6375_CV_UV		4450000
+/* CV while the battery temperature is unknown: the stock CV for a warm cell. */
+#define MT6375_SAFE_CV_UV	4100000
 #define MT6375_MIVR_UV		4400000
 #define MT6375_IEOC_UA		150000
 #define MT6375_ICHG_MAX_UA	2000000
@@ -82,15 +84,18 @@ enum {
 #define MT6375_APPLE_5W_UA	1000000
 #define MT6375_NONSTD_UA	500000
 
-/* Battery temperature window in 0.1 degC: stock JEITA t1/t4 and hysteresis. */
+/* Battery temperature window in 0.1 degC: stock JEITA t1/t3 and hysteresis. */
 #define MT6375_TEMP_MIN		0
 #define MT6375_TEMP_MIN_RESUME	60
-#define MT6375_TEMP_MAX		500
-#define MT6375_TEMP_MAX_RESUME	470
+#define MT6375_TEMP_MAX		450
+#define MT6375_TEMP_MAX_RESUME	390
 #define MT6375_TEMP_POLL	(30 * HZ)
 /* Stock limits the charge current below 10 degC. */
 #define MT6375_TEMP_COOL	100
-#define MT6375_COOL_ICHG_UA	700000
+#define MT6375_COOL_ICHG_UA	600000
+/* How long one attachment may charge without a battery temperature. */
+#define MT6375_BLIND_MAX	(10 * 60 * HZ)
+#define MT6375_POLICY_RETRY	(5 * HZ)
 
 static const struct linear_range mt6375_aicr_range =
 	LINEAR_RANGE(100000, 0x02, 0x7f, 25000);
@@ -114,6 +119,11 @@ struct mt6375_chg {
 	int health;
 	unsigned int input_ua;
 	bool cool;
+	bool temp_valid;	/* a battery temperature allows full charging */
+	bool policy_retry;	/* the last temperature policy was not applied */
+	bool blind;		/* no battery temperature at the last poll */
+	unsigned long blind_poll;	/* jiffies at that poll or the attachment */
+	unsigned long blind_left;	/* jiffies this attachment may still be blind */
 	bool online;
 	bool boot_port;
 };
@@ -152,18 +162,44 @@ static int mt6375_chg_read(struct mt6375_chg *chg, unsigned int reg,
 
 static int mt6375_chg_set_current(struct mt6375_chg *chg, unsigned int uA)
 {
-	unsigned int ichg = min_t(unsigned int, uA,
-				  chg->cool ? MT6375_COOL_ICHG_UA :
-					      MT6375_ICHG_MAX_UA);
+	unsigned int ichg;
 	int ret;
 
 	chg->input_ua = uA;
+	if (!chg->temp_valid)
+		uA = MT6375_SDP_UA;
+	ichg = min_t(unsigned int, uA, chg->cool ? MT6375_COOL_ICHG_UA :
+						   MT6375_ICHG_MAX_UA);
 	ret = mt6375_chg_write(chg, MT6375_REG_CHG_AICR, MT6375_AICR_MASK,
 			       &mt6375_aicr_range, uA);
 	if (ret)
 		return ret;
 	return mt6375_chg_write(chg, MT6375_REG_CHG_ICHG, MT6375_ICHG_MASK,
 				&mt6375_ichg_range, ichg);
+}
+
+/*
+ * Called with chg->lock held, when a limit could not be written and an old,
+ * higher one may still be in place. The temperature work sets all limits again
+ * before it enables charging.
+ */
+static void mt6375_chg_hold(struct mt6375_chg *chg)
+{
+	regmap_clear_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_CHG_EN);
+	chg->policy_retry = true;
+	mod_delayed_work(system_dfl_wq, &chg->temp_work, MT6375_POLICY_RETRY);
+}
+
+/* Called with chg->lock held. */
+static void mt6375_chg_force_default(struct mt6375_chg *chg)
+{
+	int ret;
+
+	ret = mt6375_chg_set_current(chg, MT6375_SDP_UA);
+	if (ret) {
+		dev_err(chg->dev, "failed to limit the input: %d, charging held\n", ret);
+		mt6375_chg_hold(chg);
+	}
 }
 
 /* Called with chg->lock held. */
@@ -233,6 +269,21 @@ static void mt6375_chg_attach_work(struct work_struct *work)
 	if (online == chg->online)
 		goto out_unlock;
 	chg->online = online;
+	/* The battery may have changed state while no source was attached. */
+	chg->temp_valid = false;
+	chg->blind = false;
+	chg->blind_poll = jiffies;
+	chg->blind_left = MT6375_BLIND_MAX;
+	if (chg->health == POWER_SUPPLY_HEALTH_SAFETY_TIMER_EXPIRE) {
+		chg->health = POWER_SUPPLY_HEALTH_GOOD;
+		chg->policy_retry = true;
+	}
+	ret = mt6375_chg_write(chg, MT6375_REG_CHG_VCHG, MT6375_CV_MASK,
+			       &mt6375_cv_range, MT6375_SAFE_CV_UV);
+	if (ret) {
+		dev_err(chg->dev, "failed to set fallback CV: %d\n", ret);
+		chg->policy_retry = true;
+	}
 	chg->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 
 	/* At boot, keep the port type the bootloader detected. */
@@ -241,9 +292,7 @@ static void mt6375_chg_attach_work(struct work_struct *work)
 		port = val & MT6375_PORT_STAT_MASK;
 
 	if (mt6375_chg_apply_port(chg, port)) {
-		ret = mt6375_chg_set_current(chg, MT6375_SDP_UA);
-		if (ret)
-			dev_err(chg->dev, "failed to set input current: %d\n", ret);
+		mt6375_chg_force_default(chg);
 		/* Restart detection; bc12-dn reports the port type. */
 		regmap_clear_bits(chg->regmap, MT6375_REG_BC12_FUNC,
 				  MT6375_BC12_EN);
@@ -262,61 +311,132 @@ out_unlock:
 	mutex_unlock(&chg->lock);
 }
 
+struct mt6375_battery {
+	int temp;
+	int count;
+};
+
+/* Always returns 0: any other value ends the walk over the power supplies. */
 static int mt6375_chg_battery_temp(struct power_supply *psy, void *data)
 {
+	struct mt6375_battery *battery = data;
 	union power_supply_propval val;
 
 	if (psy->desc->type != POWER_SUPPLY_TYPE_BATTERY)
 		return 0;
 	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val))
 		return 0;
-	*(int *)data = val.intval;
-	return 1;
+	battery->temp = val.intval;
+	battery->count++;
+	return 0;
+}
+
+/* Called with chg->lock held. Charging only runs while all limits are set. */
+static int mt6375_chg_apply_policy(struct mt6375_chg *chg, bool charge)
+{
+	int cv, ret;
+
+	/* Try both, so that a stuck CV does not keep an old input limit alive. */
+	cv = mt6375_chg_write(chg, MT6375_REG_CHG_VCHG, MT6375_CV_MASK,
+			      &mt6375_cv_range, chg->temp_valid ?
+			      MT6375_CV_UV : MT6375_SAFE_CV_UV);
+	ret = mt6375_chg_set_current(chg, chg->input_ua);
+	if (cv)
+		ret = cv;
+	if (ret) {
+		mt6375_chg_hold(chg);
+		return ret;
+	}
+
+	return regmap_update_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_CHG_EN,
+				  charge ? MT6375_CHG_EN : 0);
+}
+
+/*
+ * Called with chg->lock held. A deeply discharged battery may need some charge
+ * before its gauge answers, but it must not charge unwatched for long. The time
+ * adds up over the attachment, so a gauge that comes and goes gets no more. It
+ * starts at the last good reading, not when the gauge is found missing.
+ */
+static bool mt6375_chg_blind_expired(struct mt6375_chg *chg, bool known)
+{
+	unsigned long now = jiffies;
+
+	if (chg->blind || !known)
+		chg->blind_left -= min(now - chg->blind_poll, chg->blind_left);
+	chg->blind = !known;
+	chg->blind_poll = now;
+
+	return !known && !chg->blind_left;
 }
 
 static void mt6375_chg_temp_work(struct work_struct *work)
 {
 	struct mt6375_chg *chg = container_of(work, struct mt6375_chg,
 					      temp_work.work);
-	int temp, health;
-	bool changed, cool;
+	struct mt6375_battery battery = {};
+	bool changed, cool, expired, known, valid;
+	unsigned long delay = MT6375_TEMP_POLL;
+	int temp, health, ret;
 
-	/* Without a battery temperature the hardware protections apply. */
-	if (power_supply_for_each_psy(&temp, mt6375_chg_battery_temp) != 1)
-		goto out;
+	/* With two batteries it is not clear which of them is charging. */
+	power_supply_for_each_psy(&battery, mt6375_chg_battery_temp);
+	known = battery.count == 1;
+	temp = battery.temp;
 
 	mutex_lock(&chg->lock);
-	health = chg->health;
-	if (temp < MT6375_TEMP_MIN)
-		health = POWER_SUPPLY_HEALTH_COLD;
-	else if (temp >= MT6375_TEMP_MAX)
-		health = POWER_SUPPLY_HEALTH_OVERHEAT;
-	else if (temp >= MT6375_TEMP_MIN_RESUME && temp < MT6375_TEMP_MAX_RESUME)
-		health = POWER_SUPPLY_HEALTH_GOOD;
-
-	cool = temp < MT6375_TEMP_COOL;
-	if (cool != chg->cool) {
-		chg->cool = cool;
-		if (mt6375_chg_set_current(chg, chg->input_ua))
-			dev_err(chg->dev, "failed to set charge current\n");
+	if (!chg->online) {
+		mutex_unlock(&chg->lock);
+		return;
 	}
 
-	changed = health != chg->health;
+	expired = mt6375_chg_blind_expired(chg, known);
+	health = chg->health;
+	if (!known) {
+		dev_warn_ratelimited(chg->dev, "no battery temperature, limiting to 500 mA / 4.1 V\n");
+		if (expired && health == POWER_SUPPLY_HEALTH_GOOD)
+			health = POWER_SUPPLY_HEALTH_SAFETY_TIMER_EXPIRE;
+	} else if (temp < MT6375_TEMP_MIN) {
+		health = POWER_SUPPLY_HEALTH_COLD;
+	} else if (temp >= MT6375_TEMP_MAX) {
+		health = POWER_SUPPLY_HEALTH_OVERHEAT;
+	} else if (temp >= MT6375_TEMP_MIN_RESUME && temp <= MT6375_TEMP_MAX_RESUME) {
+		health = POWER_SUPPLY_HEALTH_GOOD;
+	}
+
+	cool = known && temp < MT6375_TEMP_COOL;
+	valid = known && health == POWER_SUPPLY_HEALTH_GOOD;
+
+	changed = chg->policy_retry || health != chg->health ||
+		  valid != chg->temp_valid || cool != chg->cool;
 	if (changed) {
-		dev_info(chg->dev, "battery at %d (0.1 degC), charging %s\n",
-			 temp, health == POWER_SUPPLY_HEALTH_GOOD ? "on" : "held");
-		regmap_update_bits(chg->regmap, MT6375_REG_CHG_TOP1,
-				   MT6375_CHG_EN,
-				   health == POWER_SUPPLY_HEALTH_GOOD ?
-				   MT6375_CHG_EN : 0);
+		chg->cool = cool;
+		chg->temp_valid = valid;
+		ret = mt6375_chg_apply_policy(chg, health == POWER_SUPPLY_HEALTH_GOOD);
+		chg->policy_retry = ret != 0;
+		if (ret) {
+			dev_err(chg->dev, "failed to apply temperature policy: %d\n", ret);
+			chg->temp_valid = false;
+		}
+	}
+	if (health != chg->health) {
+		if (health == POWER_SUPPLY_HEALTH_SAFETY_TIMER_EXPIRE)
+			dev_warn(chg->dev, "no battery temperature for too long, charging held\n");
+		else
+			dev_info(chg->dev, "battery at %d (0.1 degC), charging %s\n",
+				 temp, health == POWER_SUPPLY_HEALTH_GOOD ? "on" : "held");
 		chg->health = health;
 	}
+
+	if (chg->policy_retry)
+		delay = MT6375_POLICY_RETRY;
+	if (chg->blind && chg->blind_left)
+		delay = min(delay, chg->blind_left);
+	mod_delayed_work(system_dfl_wq, &chg->temp_work, delay);
 	mutex_unlock(&chg->lock);
+
 	if (changed)
 		power_supply_changed(chg->psy);
-out:
-	if (READ_ONCE(chg->online))
-		mod_delayed_work(system_dfl_wq, &chg->temp_work, MT6375_TEMP_POLL);
 }
 
 static int mt6375_chg_get_status(struct mt6375_chg *chg)
@@ -452,7 +572,7 @@ static int mt6375_chg_init(struct mt6375_chg *chg)
 	int ret;
 
 	ret = mt6375_chg_write(chg, MT6375_REG_CHG_VCHG, MT6375_CV_MASK,
-			       &mt6375_cv_range, MT6375_CV_UV);
+			       &mt6375_cv_range, MT6375_SAFE_CV_UV);
 	if (ret)
 		return ret;
 	ret = mt6375_chg_write(chg, MT6375_REG_CHG_MIVR, MT6375_MIVR_MASK,
