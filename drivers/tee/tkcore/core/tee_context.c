@@ -19,7 +19,6 @@
 #include <linux/atomic.h>
 #include <linux/uaccess.h>
 #include <linux/sched.h>
-#include <linux/version.h>
 
 #include "tee_shm.h"
 #include "tee_core_priv.h"
@@ -53,11 +52,7 @@ int tee_context_dump(struct tee *tee, char *buff, size_t len)
 		pos += sprintf(buff + pos,
 				"[%02d] ctx=%p (refcount=%d) (usr=%d)",
 				i, ctx,
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 218)
-				(int) atomic_read(&ctx->refcount.refcount),
-#else
 				(int) kref_read(&ctx->refcount),
-#endif
 				ctx->usr_client);
 		pos += sprintf(buff + pos, "name=\"%s\" (tgid=%d)\n",
 				ctx->name,
@@ -125,7 +120,6 @@ struct tee_context *tee_context_create(struct tee *tee)
 {
 	int ret;
 	struct tee_context *ctx;
-
 
 	ctx = devm_kzalloc(_DEV(tee), sizeof(struct tee_context), GFP_KERNEL);
 	if (!ctx) {

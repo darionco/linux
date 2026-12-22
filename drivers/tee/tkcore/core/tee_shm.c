@@ -19,7 +19,6 @@
 #include <linux/types.h>
 #include <linux/dma-buf.h>
 #include <linux/hugetlb.h>
-#include <linux/version.h>
 #include <linux/anon_inodes.h>
 
 #include <linux/sched.h>
@@ -28,18 +27,7 @@
 #include "tee_core_priv.h"
 #include "tee_shm.h"
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
 MODULE_IMPORT_NS(DMA_BUF);
-#endif
-
-int __weak sg_nents(struct scatterlist *sg)
-{
-	int nents;
-
-	for (nents = 0; sg; sg = sg_next(sg))
-		nents++;
-	return nents;
-}
 
 struct tee_shm_attach {
 	struct sg_table sgt;
@@ -84,21 +72,12 @@ void tkcore_shm_free(struct tee_shm *shm)
 	shm->tee->ops->free(shm);
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0)
-static int __tee_shm_attach_dma_buf(struct dma_buf *dmabuf,
-				struct device *device, struct dma_buf_attachment *attach)
-#else
 static int __tee_shm_attach_dma_buf(struct dma_buf *dmabuf,
 				struct dma_buf_attachment *attach)
-#endif
 {
 	struct tee_shm_attach *tee_shm_attach;
 	struct tee_shm *shm;
 	struct tee *tee;
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0)
-	(void) device;
-#endif
 
 	shm = dmabuf->priv;
 	tee = shm->tee;
@@ -124,7 +103,6 @@ static void __tee_shm_detach_dma_buf(struct dma_buf *dmabuf,
 
 	shm = dmabuf->priv;
 	tee = shm->tee;
-
 
 	if (!tee_shm_attach) {
 		pr_err("No shm attached with this dmabuf context");
@@ -227,58 +205,12 @@ static int __tee_shm_dma_buf_mmap(struct dma_buf *dmabuf,
 	return ret;
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
-
-static void *__tee_shm_dma_buf_kmap_atomic(struct dma_buf *dmabuf,
-		unsigned long pgnum)
-{
-	return NULL;
-}
-
-static void *__tee_shm_dma_buf_kmap(struct dma_buf *db, unsigned long pgnum)
-{
-	struct tee_shm *shm = db->priv;
-
-	/*
-	 * A this stage, a shm allocated by the tee
-	 * must be have a kernel address
-	 */
-	return shm->static_shm.kaddr;
-}
-
-#endif
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 3, 0) && \
-	LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
-
-static void *map_stub(struct dma_buf *dmabuf, unsigned long length)
-{
-	(void) dmabuf;
-	(void) length;
-
-	return NULL;
-}
-
-#endif
-
 static const struct dma_buf_ops tee_static_shm_dma_buf_ops = {
 	.attach = __tee_shm_attach_dma_buf,
 	.detach = __tee_shm_detach_dma_buf,
 	.map_dma_buf = __tee_shm_dma_buf_map_dma_buf,
 	.unmap_dma_buf = __tee_shm_dma_buf_unmap_dma_buf,
 	.release = __tee_shm_dma_buf_release,
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0) && \
-	LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
-	.map_atomic = map_stub,
-#endif
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 3, 0) && \
-	LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
-	.map = map_stub,
-#endif
-#if  LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
-	.kmap_atomic = __tee_shm_dma_buf_kmap_atomic,
-	.kmap = __tee_shm_dma_buf_kmap,
-#endif
 	.mmap = __tee_shm_dma_buf_mmap,
 };
 
@@ -288,22 +220,14 @@ static int tee_static_shm_export(struct tee *tee, struct tee_shm *shm,
 	struct dma_buf *dmabuf;
 	int ret = 0;
 
-#if defined(DEFINE_DMA_BUF_EXPORT_INFO)
 	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
-#endif
 
-	/* Temporary fix to support both older and newer kernel versions. */
-#if defined(DEFINE_DMA_BUF_EXPORT_INFO)
 	exp_info.priv = shm;
 	exp_info.ops = &tee_static_shm_dma_buf_ops;
 	exp_info.size = shm->size_alloc;
 	exp_info.flags = O_RDWR;
 
 	dmabuf = dma_buf_export(&exp_info);
-#else
-	dmabuf = dma_buf_export(shm, &tee_static_shm_dma_buf_ops,
-				shm->size_alloc, O_RDWR, NULL);
-#endif
 	if (IS_ERR_OR_NULL(dmabuf)) {
 		pr_err("dmabuf: couldn't export buffer (%ld)\n",
 			PTR_ERR(dmabuf));
@@ -525,7 +449,6 @@ int tee_shm_alloc_io(struct tee_context *ctx, struct tee_shm_io *shm_io)
 	struct tee_shm *shm;
 	struct tee *tee = ctx->tee;
 	int ret;
-
 
 	if (ctx->usr_client)
 		shm_io->fd_shm = 0;

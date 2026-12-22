@@ -43,8 +43,6 @@ int tkcore_shm_pool_free(struct device *dev, struct shm_pool *pool,
 bool tee_shm_pool_incref(struct device *dev, struct shm_pool *pool,
 	unsigned long paddr);
 
-void tee_shm_pool_dump(struct device *dev, struct shm_pool *pool, bool forced);
-
 void tee_shm_pool_reset(struct device *dev, struct shm_pool *pool);
 
 bool tee_shm_pool_is_cached(struct shm_pool *pool);
