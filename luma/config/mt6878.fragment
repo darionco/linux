@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# MT6878 family fragment (MediaTek Dimensity 800/900/920-class SoC).
+# Merged over arch/arm64/configs/defconfig together with
+# luma/config/luma.fragment (and luma/config/release.fragment for
+# release builds) with scripts/kconfig/merge_config.sh, then
+# make olddefconfig. It replaces the old full-tree file
+# luma/titan2e-alpha.config.
+#
+# Only options this family needs and defconfig+luma.fragment do not
+# enable: drivers added on the mt6878 branch and the SoC/peripheral
+# support the Unihertz Titan 2 Elite and the other MT6878 boards in
+# this tree carry. Every line is verified to survive olddefconfig
+# with exactly this value.
+
+# MediaTek MT6878 SoC support.
+# LK V02.x passes no device tree; the Image carries it.
+CONFIG_TITAN2E_BUILTIN_DTB=y
+# Command-mode panel refresh and the vblank source for simpledrm.
+CONFIG_TITAN2E_DSI_KICK=y
+CONFIG_NVMEM_MTK_EFUSE=y
+# syscon-reboot-mode: reboot bootloader reaches LK fastboot.
+CONFIG_NVMEM_REBOOT_MODE=y
+CONFIG_SCSI_UFS_MEDIATEK=y
+# fastboot/adb gadget on the mtu3 controller.
+CONFIG_USB_MTU3_GADGET=y
+# Early console until the mediatek-drm display stack lands.
+CONFIG_DRM_SIMPLEDRM=m
+
+# PMICs: MT6375 charger, MT6369 regulator, MT6363 keys.
+CONFIG_MFD_MT6375=y
+CONFIG_CHARGER_MT6375=y
+CONFIG_REGULATOR_MT6369=y
+CONFIG_INPUT_MT6363_KEYS=y
+# MT6369 VIBR rail vibration motor.
+CONFIG_INPUT_REGULATOR_HAPTIC=y
+
+# Keyboard matrix (aw9523b) and the AW36404 torch/keyboard LED.
+CONFIG_KEYBOARD_AW9523B=y
+CONFIG_LEDS_AW36404=y
+
+# Touch and NFC.
+CONFIG_TOUCHSCREEN_FOCALTECH_SPI=m
+CONFIG_NFC_S3FWRN5=m
+CONFIG_NFC_S3FWRN5_I2C=m
+
+# Audio: MT6878 AFE, MT6369 codec, FourSemi amps, Titan 2 Elite card.
+CONFIG_SND_SOC_MT6878=m
+CONFIG_SND_SOC_MT6369=m
+CONFIG_SND_SOC_FS19XX=m
+CONFIG_SND_SOC_MT6878_TITAN2E=m
+
+# Cameras: MT6878 seninf/CAMSV + M4U, IMX766, OV32B40, OV50D40.
+CONFIG_VIDEO_MTK_SENINF_CAMSV=m
+CONFIG_VIDEO_MT6878_CAM_M4U=m
+CONFIG_VIDEO_IMX766=m
+CONFIG_VIDEO_OV32B40=m
+CONFIG_VIDEO_OV50D40=m
+
+# Mobile scheduling and crash retention.
+CONFIG_UCLAMP_TASK=y
+CONFIG_UCLAMP_TASK_GROUP=y
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_PMSG=y
