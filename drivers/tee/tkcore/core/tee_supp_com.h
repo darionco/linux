@@ -54,7 +54,9 @@
 #define TEE_RPC_WAIT_QUEUE_WAKEUP	0x20000002
 #define TEE_RPC_WAIT			0x30000000
 
-#include <linux/semaphore.h>
+#include <linux/completion.h>
+#include <linux/mutex.h>
+#include <linux/wait.h>
 
 /**
  * struct tee_rpc_bf - Contains definition of the tee com buffer
@@ -97,27 +99,38 @@ struct tee_rpc_invoke {
 	struct tee_rpc_cmd cmds[TEE_RPC_BUFFER_NUMBER];
 };
 
-struct tee_rpc {
-	struct tee_rpc_invoke commToUser;
-	struct tee_rpc_invoke commFromUser;
-	struct semaphore datatouser;
-	struct semaphore datafromuser;
-	struct mutex thrd_mutex; /* Block the thread to wait for supp answer */
-	struct mutex outsync; /* Out sync mutex */
-	struct mutex insync; /* In sync mutex */
-	atomic_t used;
-	int res;
-};
-
 enum teec_rpc_result {
 	TEEC_RPC_OK,
 	TEEC_RPC_FAIL
+};
+
+enum tee_rpc_state {
+	TEE_RPC_NONE,
+	TEE_RPC_POSTED,		/* waits for the helper to read it */
+	TEE_RPC_TAKEN,		/* the helper works on it */
+};
+
+struct tee_rpc {
+	struct mutex request_mutex; /* held for one request at a time */
+
+	struct mutex lock; /* protects the members below */
+	bool used; /* a helper has the admin device open */
+	enum tee_rpc_state state;
+	struct tee_rpc_invoke request;
+	struct tee_rpc_invoke reply;
+	enum teec_rpc_result res;
+
+	wait_queue_head_t posted;
+	struct completion done;
 };
 
 struct tee;
 
 int tee_supp_init(struct tee *tee);
 void tee_supp_deinit(struct tee *tee);
+
+int tee_supp_attach(struct tee *tee);
+void tee_supp_detach(struct tee *tee);
 
 enum teec_rpc_result tee_supp_cmd(struct tee *tee,
 		uint32_t id, void *data, size_t datalen);

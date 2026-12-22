@@ -18,7 +18,6 @@
 #include <linux/miscdevice.h>
 #include <linux/uaccess.h>
 #include <linux/anon_inodes.h>
-#include <linux/semaphore.h>
 #include <linux/mm.h>
 #include <linux/sched.h>
 #include <linux/device.h>
@@ -27,22 +26,69 @@
 #include "tee_shm.h"
 #include "tee_supp_com.h"
 
+/* The caller holds rpc->lock */
+static void tee_supp_finish(struct tee_rpc *rpc, enum teec_rpc_result res)
+{
+	rpc->state = TEE_RPC_NONE;
+	rpc->res = res;
+	complete(&rpc->done);
+}
+
+/*
+ * Pass a request of the TEE to the helper and wait for the reply. The TEE
+ * call that made the request goes on in any case; when there is no reply, the
+ * TEE gets an error.
+ */
+static enum teec_rpc_result tee_supp_invoke(struct tee_rpc *rpc,
+					    struct tee_rpc_invoke *inv)
+{
+	enum teec_rpc_result res = TEEC_RPC_FAIL;
+
+	if (mutex_lock_killable(&rpc->request_mutex))
+		return res;
+
+	mutex_lock(&rpc->lock);
+	if (!rpc->used) {
+		pr_err("teed not ready. id=0x%x\n", inv->cmd);
+		goto out;
+	}
+
+	rpc->request = *inv;
+	rpc->state = TEE_RPC_POSTED;
+	reinit_completion(&rpc->done);
+	wake_up_interruptible(&rpc->posted);
+	mutex_unlock(&rpc->lock);
+
+	if (wait_for_completion_killable(&rpc->done)) {
+		mutex_lock(&rpc->lock);
+		if (rpc->state == TEE_RPC_POSTED) {
+			/* Nobody has seen it, so it can be taken back */
+			rpc->state = TEE_RPC_NONE;
+			goto out;
+		}
+		mutex_unlock(&rpc->lock);
+
+		/* The helper replies, or goes away */
+		wait_for_completion(&rpc->done);
+	}
+
+	mutex_lock(&rpc->lock);
+	res = rpc->res;
+	if (res == TEEC_RPC_OK)
+		*inv = rpc->reply;
+out:
+	mutex_unlock(&rpc->lock);
+	mutex_unlock(&rpc->request_mutex);
+
+	return res;
+}
+
 enum teec_rpc_result tee_supp_cmd(struct tee *tee,
 			uint32_t id, void *data, size_t datalen)
 {
 	struct tee_rpc *rpc = tee->rpc;
 	enum teec_rpc_result res = TEEC_RPC_FAIL;
 	size_t size;
-	struct task_struct *task = current;
-
-	(void) task;
-
-	if (id == TEE_RPC_ICMD_INVOKE) {
-		if (atomic_read(&rpc->used) == 0) {
-			pr_err("teed not ready. id=0x%x\n", id);
-			goto out;
-		}
-	}
 
 	switch (id) {
 	case TEE_RPC_ICMD_ALLOCATE:
@@ -77,209 +123,141 @@ enum teec_rpc_result tee_supp_cmd(struct tee *tee,
 			break;
 		}
 	case TEE_RPC_ICMD_INVOKE:
-		{
-			if (sizeof(rpc->commToUser) < datalen)
-				break;
-
-			/*
-			 * Other threads blocks here until we've copied our
-			 * answer from the teed
-			 */
-			mutex_lock(&rpc->thrd_mutex);
-
-			mutex_lock(&rpc->outsync);
-			rpc->res = 0;
-			memcpy(&rpc->commToUser, data, datalen);
-			mutex_unlock(&rpc->outsync);
-
-			up(&rpc->datatouser);
-
-			down(&rpc->datafromuser);
-
-			mutex_lock(&rpc->insync);
-			memcpy(data, &rpc->commFromUser, datalen);
-			mutex_unlock(&rpc->insync);
-
-			res = rpc->res;
-			mutex_unlock(&rpc->thrd_mutex);
-
-			break;
-		}
+		if (datalen == sizeof(struct tee_rpc_invoke))
+			res = tee_supp_invoke(rpc, data);
+		break;
 	default:
 		/* not supported */
 		break;
 	}
 
-out:
-
 	return res;
 }
 EXPORT_SYMBOL(tee_supp_cmd);
 
+/* Called when the admin device is opened */
+int tee_supp_attach(struct tee *tee)
+{
+	struct tee_rpc *rpc = tee->rpc;
+
+	guard(mutex)(&rpc->lock);
+
+	if (rpc->used)
+		return -EBUSY;
+	rpc->used = true;
+
+	return 0;
+}
+
+/* Called when the admin device is closed, also because the helper died */
+void tee_supp_detach(struct tee *tee)
+{
+	struct tee_rpc *rpc = tee->rpc;
+
+	guard(mutex)(&rpc->lock);
+
+	rpc->used = false;
+	if (rpc->state != TEE_RPC_NONE)
+		tee_supp_finish(rpc, TEEC_RPC_FAIL);
+}
+
 ssize_t tee_supp_read(struct file *filp, char __user *buffer,
 		size_t length, loff_t *offset)
 {
-	struct tee_context *ctx = (struct tee_context *)(filp->private_data);
-	struct tee *tee;
-	struct tee_rpc *rpc;
-	struct task_struct *task = current;
-	int ret;
+	struct tee_context *ctx = filp->private_data;
+	struct tee_rpc *rpc = ctx->tee->rpc;
+	size_t len;
 
-	(void) task;
+	mutex_lock(&rpc->lock);
+	while (rpc->state != TEE_RPC_POSTED) {
+		mutex_unlock(&rpc->lock);
+		if (wait_event_interruptible(rpc->posted,
+				READ_ONCE(rpc->state) == TEE_RPC_POSTED))
+			return -ERESTARTSYS;
+		mutex_lock(&rpc->lock);
+	}
 
-	if (ctx == NULL ||
-		ctx->tee == NULL ||
-		ctx->tee->dev == NULL ||
-		ctx->tee->rpc == NULL) {
-		pr_err("invalid context\n");
+	len = offsetof(struct tee_rpc_invoke, cmds[rpc->request.nbr_bf]);
+	if (length < len || copy_to_user(buffer, &rpc->request, len)) {
+		/* it can be read again */
+		mutex_unlock(&rpc->lock);
 		return -EINVAL;
 	}
 
-	tee = ctx->tee;
+	WRITE_ONCE(rpc->state, TEE_RPC_TAKEN);
+	mutex_unlock(&rpc->lock);
 
-	rpc = tee->rpc;
+	return len;
+}
 
-	if (atomic_read(&rpc->used) == 0) {
-		pr_err("teed application not ready\n");
-		ret = -EPERM;
-		goto out;
-	}
+/* Translate virtual address of caller into physical address */
+static int tee_supp_translate(struct tee_rpc_invoke *reply)
+{
+	uint32_t i;
+	int ret = 0;
 
-	if (down_interruptible(&rpc->datatouser))
-		return -ERESTARTSYS;
+	mmap_read_lock(current->mm);
 
-	mutex_lock(&rpc->outsync);
+	for (i = 0; i < reply->nbr_bf; i++) {
+		struct tee_rpc_cmd *cmd = &reply->cmds[i];
+		struct vm_area_struct *vma;
+		struct tee_shm *shm;
 
-	ret =
-		sizeof(rpc->commToUser) - sizeof(rpc->commToUser.cmds) +
-		sizeof(rpc->commToUser.cmds[0]) * rpc->commToUser.nbr_bf;
-	if (length < ret) {
-		ret = -EINVAL;
-	} else {
-		if (copy_to_user(buffer, &rpc->commToUser, ret)) {
-			pr_err("copy_to_user(comm) failed!\n");
+		if (cmd->type != TEE_RPC_BUFFER || cmd->buffer == NULL)
+			continue;
+
+		vma = find_vma(current->mm, (unsigned long) cmd->buffer);
+		if (vma == NULL)
+			continue;
+
+		shm = vma->vm_private_data;
+		if (shm == NULL) {
+			pr_err("Invalid vma->vm_private_data [%s:%d:%d]\n",
+			       current->comm, current->tgid, current->pid);
 			ret = -EINVAL;
+			break;
 		}
+
+		cmd->buffer = (void *) (unsigned long) shm->static_shm.paddr;
 	}
 
-	mutex_unlock(&rpc->outsync);
+	mmap_read_unlock(current->mm);
 
-out:
 	return ret;
 }
 
 ssize_t tee_supp_write(struct file *filp, const char __user *buffer,
 		size_t length, loff_t *offset)
 {
-	int ret = 0;
-	uint32_t i;
-	unsigned long r;
-
-	struct tee_context *ctx = (struct tee_context *) (filp->private_data);
-	struct tee *tee;
-	struct tee_rpc *rpc;
-	struct task_struct *task = current;
-
-	bool mmap_locked = false;
-
-	(void) task;
-
-	if (ctx == NULL || ctx->tee == NULL || ctx->tee->rpc == NULL) {
-		pr_err("Invalid ctx\n");
-		return -EINVAL;
-	}
+	struct tee_context *ctx = filp->private_data;
+	struct tee_rpc *rpc = ctx->tee->rpc;
+	struct tee_rpc_invoke reply = { };
+	int ret;
 
 	if (length == 0)
 		return 0;
 
-	tee = ctx->tee;
-	rpc = tee->rpc;
+	if (length > sizeof(reply))
+		return -EINVAL;
 
-	if (atomic_read(&rpc->used) == 0) {
-		pr_err("teed not ready\n");
-		goto out;
-	}
-
-	if (length > sizeof(rpc->commFromUser)) {
+	ret = copy_from_user(&reply, buffer, length) ? -EINVAL : 0;
+	if (!ret && reply.nbr_bf > TEE_RPC_BUFFER_NUMBER)
 		ret = -EINVAL;
-		goto out;
-	}
 
-	mutex_lock(&rpc->insync);
+	guard(mutex)(&rpc->lock);
 
-	r = copy_from_user(&rpc->commFromUser, buffer, length);
-	if (r) {
-		pr_err("copy_from_user(comm) failed: %lu\n", r);
-		rpc->res = -EINVAL;
-		mutex_unlock(&rpc->insync);
-		up(&rpc->datafromuser);
+	/* Only the reply to a request that has been read is expected */
+	if (rpc->state != TEE_RPC_TAKEN)
+		return -EINVAL;
 
-		ret = -EINVAL;
-		goto out;
-	}
+	if (!ret)
+		ret = tee_supp_translate(&reply);
 
-	if (rpc->commFromUser.nbr_bf > TEE_RPC_BUFFER_NUMBER) {
-		rpc->res = -EINVAL;
-		mutex_unlock(&rpc->insync);
-		up(&rpc->datafromuser);
+	if (!ret)
+		rpc->reply = reply;
+	tee_supp_finish(rpc, ret ? TEEC_RPC_FAIL : TEEC_RPC_OK);
 
-		ret = -EINVAL;
-		goto out;
-	}
-
-	/* Translate virtual address of caller into physical address */
-	for (i = 0; i < rpc->commFromUser.nbr_bf; i++) {
-		uint32_t type = rpc->commFromUser.cmds[i].type;
-		void *buffer = rpc->commFromUser.cmds[i].buffer;
-
-		if (type != TEE_RPC_BUFFER || buffer == NULL)
-			continue;
-
-		if (type & TEE_RPC_BUFFER_NONSECURE) {
-		} else {
-			struct tee_shm *shm;
-			struct vm_area_struct *vma;
-
-			if (!mmap_locked) {
-				mmap_read_lock(current->mm);
-				mmap_locked = true;
-			}
-			vma = find_vma(current->mm, (unsigned long) buffer);
-			if (vma == NULL)
-				continue;
-
-			shm = vma->vm_private_data;
-
-			if (shm == NULL) {
-				pr_err(
-						"Invalid vma->vm_private_data [%s:%d:%d]\n",
-						current->comm,
-						current->tgid,
-						current->pid);
-
-				rpc->res = -EINVAL;
-				mutex_unlock(&rpc->insync);
-				up(&rpc->datafromuser);
-
-				ret = -EINVAL;
-				goto out;
-			}
-
-			rpc->commFromUser.cmds[i].buffer =
-				(void *) (unsigned long)
-				shm->static_shm.paddr;
-		}
-	}
-
-	rpc->res = 0;
-	mutex_unlock(&rpc->insync);
-	up(&rpc->datafromuser);
-	ret = length;
-
-out:
-	if (mmap_locked)
-		mmap_read_unlock(current->mm);
-	return ret;
+	return ret ?: length;
 }
 
 int tee_supp_init(struct tee *tee)
@@ -290,14 +268,10 @@ int tee_supp_init(struct tee *tee)
 	if (rpc == NULL)
 		return -ENOMEM;
 
-	rpc->datafromuser = (struct semaphore)
-		__SEMAPHORE_INITIALIZER(rpc->datafromuser, 0);
-	rpc->datatouser = (struct semaphore)
-		__SEMAPHORE_INITIALIZER(rpc->datatouser, 0);
-	mutex_init(&rpc->thrd_mutex);
-	mutex_init(&rpc->outsync);
-	mutex_init(&rpc->insync);
-	atomic_set(&rpc->used, 0);
+	mutex_init(&rpc->request_mutex);
+	mutex_init(&rpc->lock);
+	init_waitqueue_head(&rpc->posted);
+	init_completion(&rpc->done);
 	tee->rpc = rpc;
 
 	return 0;
