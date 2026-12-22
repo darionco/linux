@@ -1025,7 +1025,9 @@ static int lvts_golden_temp_init(struct device *dev, u8 *calib,
 
 	golden_temp_offset = golden_temp * 500 + lvts_data->temp_offset;
 
-	dev_info(dev, "%sgolden temp=%d\n", gt ? "" : "fake ", golden_temp);
+	dev_info(dev, "%sgolden temp=%d\n",
+		 gt ? "" : (lvts_data->fw_configured ? "default " : "fake "),
+		 golden_temp);
 
 	return 0;
 }
@@ -1550,6 +1552,9 @@ static void lvts_ctrl_fw_init(struct device *dev, struct lvts_ctrl *lvts_ctrl,
 static int lvts_domain_init_fw(struct device *dev, struct lvts_domain *lvts_td)
 {
 	int i, ret;
+
+	if (!lvts_td->calib)
+		dev_info(dev, "no efuse copy: converting with the calibration the boot firmware programmed in the controllers\n");
 
 	for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
 		struct lvts_ctrl *lvts_ctrl = &lvts_td->lvts_ctrl[i];
