@@ -8,6 +8,7 @@
 #include <linux/component.h>
 #include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
+#include <linux/mutex.h>
 #include <linux/regmap.h>
 #include <linux/irq.h>
 #include <linux/of.h>
@@ -347,9 +348,17 @@ struct mtk_dsi {
 	/* the TX buffer values were logged since the last power on */
 	bool tx_buf_logged;
 
-	/* command mode: a frame has been started and is not done yet */
-	bool frame_pending;
+	/*
+	 * Users of the link in process context: commands, power and mode
+	 * changes, waiting for the end of a frame. See mtk_dsi_link_get().
+	 */
+	struct mutex link_lock;
+	/* protects frame_pending, link_owned and the vblank callback */
 	spinlock_t frame_lock;
+	/* command mode: the link is taken for a frame that is not done yet */
+	bool frame_pending;
+	/* the holder of link_lock uses the link: no frame may start */
+	bool link_owned;
 	void (*vblank_cb)(void *data);
 	void *vblank_cb_data;
 
@@ -964,6 +973,29 @@ static s32 mtk_dsi_wait_for_irq_done(struct mtk_dsi *dsi, u32 irq_flag,
 }
 
 /*
+ * Take the link in process context. The tearing effect interrupt starts
+ * frames on its own and cannot wait for a mutex, so it is kept off with
+ * link_owned: a frame that is due stays armed in the CRTC and goes out with
+ * the first tearing effect after mtk_dsi_link_put(). A frame that took the
+ * link before may still be on it, see mtk_dsi_wait_frame_done().
+ */
+static void mtk_dsi_link_get(struct mtk_dsi *dsi)
+{
+	mutex_lock(&dsi->link_lock);
+	spin_lock_irq(&dsi->frame_lock);
+	dsi->link_owned = true;
+	spin_unlock_irq(&dsi->frame_lock);
+}
+
+static void mtk_dsi_link_put(struct mtk_dsi *dsi)
+{
+	spin_lock_irq(&dsi->frame_lock);
+	dsi->link_owned = false;
+	spin_unlock_irq(&dsi->frame_lock);
+	mutex_unlock(&dsi->link_lock);
+}
+
+/*
  * Command mode: the frame started by mtk_dsi_ddp_trigger() has been sent.
  * Report it to the CRTC as its vblank. Returns false if no frame was
  * pending.
@@ -1170,7 +1202,8 @@ static void mtk_dsi_dsc_restore(struct mtk_dsi *dsi)
 	regmap_write(dsi->dsc_wrap, 0, dsi->dsc_regs[0]);
 }
 
-static int mtk_dsi_poweron(struct mtk_dsi *dsi)
+/* with the link taken */
+static int __mtk_dsi_poweron(struct mtk_dsi *dsi)
 {
 	struct device *dev = dsi->host.dev;
 	unsigned long rate;
@@ -1275,7 +1308,19 @@ err_refcount:
 	return ret;
 }
 
-static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
+static int mtk_dsi_poweron(struct mtk_dsi *dsi)
+{
+	int ret;
+
+	mtk_dsi_link_get(dsi);
+	ret = __mtk_dsi_poweron(dsi);
+	mtk_dsi_link_put(dsi);
+
+	return ret;
+}
+
+/* with the link taken */
+static void __mtk_dsi_poweroff(struct mtk_dsi *dsi)
 {
 	if (WARN_ON(dsi->refcount == 0))
 		return;
@@ -1316,11 +1361,19 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 	dsi->lanes_from_boot = false;
 }
 
+static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
+{
+	mtk_dsi_link_get(dsi);
+	__mtk_dsi_poweroff(dsi);
+	mtk_dsi_link_put(dsi);
+}
+
 static void mtk_output_dsi_enable(struct mtk_dsi *dsi)
 {
 	if (dsi->enabled)
 		return;
 
+	mtk_dsi_link_get(dsi);
 	mtk_dsi_set_mode(dsi);
 
 	if (mtk_dsi_is_cmd_mode(dsi)) {
@@ -1337,6 +1390,7 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi)
 	}
 
 	dsi->enabled = true;
+	mtk_dsi_link_put(dsi);
 }
 
 static void mtk_output_dsi_disable(struct mtk_dsi *dsi)
@@ -1344,11 +1398,13 @@ static void mtk_output_dsi_disable(struct mtk_dsi *dsi)
 	if (!dsi->enabled)
 		return;
 
+	mtk_dsi_link_get(dsi);
 	/* the panel is told to sleep next: let the frame in flight end */
 	if (mtk_dsi_is_cmd_mode(dsi))
 		mtk_dsi_wait_frame_done(dsi);
 
 	dsi->enabled = false;
+	mtk_dsi_link_put(dsi);
 }
 
 static int mtk_dsi_bridge_attach(struct drm_bridge *bridge,
@@ -1401,8 +1457,10 @@ static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
 	if (ret < 0)
 		drm_err(drm, "failed to power on dsi\n");
 
+	mtk_dsi_link_get(dsi);
 	mtk_dsi_lane_ready(dsi);
 	mtk_dsi_clk_hs_mode(dsi, 1);
+	mtk_dsi_link_put(dsi);
 }
 
 static void mtk_dsi_bridge_atomic_post_disable(struct drm_bridge *bridge,
@@ -1540,51 +1598,61 @@ void mtk_dsi_ddp_wait_idle(struct device *dev)
 {
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 
-	if (!dsi->refcount)
-		return;
-
-	mtk_dsi_wait_frame_done(dsi);
-	mtk_dsi_wait_for_idle(dsi);
+	mtk_dsi_link_get(dsi);
+	if (dsi->refcount) {
+		mtk_dsi_wait_frame_done(dsi);
+		mtk_dsi_wait_for_idle(dsi);
+	}
+	mtk_dsi_link_put(dsi);
 }
 
 /*
- * Command mode, interrupt context: can a frame start right now? A frame of
- * ours still on the link, or a DCS command (mtk_dsi_host_transfer() does not
- * wait for an armed frame), keeps the controller busy.
+ * Command mode with frames on the tearing effect, interrupt context: take the
+ * link for the next frame. False while a frame is still on it, a command is
+ * (which may have been cut short by a signal), or a user in process context
+ * owns it; the caller then keeps the frame for the next tearing effect. After
+ * true, mtk_dsi_ddp_trigger() has to follow.
  */
-bool mtk_dsi_ddp_busy(struct device *dev)
+bool mtk_dsi_ddp_frame_claim(struct device *dev)
 {
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+	unsigned long flags;
+	bool claimed = false;
 
-	if (!dsi->enabled || !mtk_dsi_is_cmd_mode(dsi))
-		return false;
+	spin_lock_irqsave(&dsi->frame_lock, flags);
+	if (!dsi->link_owned && !dsi->frame_pending) {
+		if (!dsi->enabled || !mtk_dsi_is_cmd_mode(dsi)) {
+			/* mtk_dsi_ddp_trigger() sends nothing then */
+			claimed = true;
+		} else if (!(readl(dsi->regs + DSI_INTSTA) & DSI_BUSY)) {
+			dsi->frame_pending = true;
+			claimed = true;
+		}
+	}
+	spin_unlock_irqrestore(&dsi->frame_lock, flags);
 
-	return READ_ONCE(dsi->frame_pending) ||
-	       (readl(dsi->regs + DSI_INTSTA) & DSI_BUSY);
+	return claimed;
 }
 
 /*
  * Send one frame to a command mode panel: a DCS write_memory_start long
  * packet whose payload is the output of the display pipeline. The mutex
  * of the CRTC must have been enabled before. In cmd_te_sync mode the TE
- * interrupt invokes this after process context has waited for idle and
- * after mtk_dsi_ddp_busy() said no; -EBUSY if the controller is busy
- * nevertheless (the caller keeps the frame for the next TE).
+ * interrupt invokes this and has taken the link with
+ * mtk_dsi_ddp_frame_claim(); otherwise this is process context, which waits
+ * for the link here.
  */
-int mtk_dsi_ddp_trigger(struct device *dev)
+void mtk_dsi_ddp_trigger(struct device *dev)
 {
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 	u32 reg_cmdq_off = dsi->driver_data->reg_cmdq_off;
-
-	unsigned long flags;
+	bool te_sync = READ_ONCE(mtk_drm_cmd_te_sync);
 
 	if (!dsi->enabled || !mtk_dsi_is_cmd_mode(dsi))
-		return 0;
+		return;
 
-	if (READ_ONCE(mtk_drm_cmd_te_sync)) {
-		if (mtk_dsi_ddp_busy(dev))
-			return -EBUSY;
-	} else {
+	if (!te_sync) {
+		mtk_dsi_link_get(dsi);
 		mtk_dsi_wait_frame_done(dsi);
 		mtk_dsi_wait_for_idle(dsi);
 	}
@@ -1616,13 +1684,16 @@ int mtk_dsi_ddp_trigger(struct device *dev)
 	if (dsi->driver_data->cmdq_long_packet_ctl)
 		mtk_dsi_mask(dsi, DSI_CMDQ_SIZE, CMDQ_SIZE_SEL, CMDQ_SIZE_SEL);
 
-	spin_lock_irqsave(&dsi->frame_lock, flags);
-	dsi->frame_pending = true;
-	spin_unlock_irqrestore(&dsi->frame_lock, flags);
+	if (!te_sync) {
+		spin_lock_irq(&dsi->frame_lock);
+		dsi->frame_pending = true;
+		spin_unlock_irq(&dsi->frame_lock);
+	}
 
 	mtk_dsi_start(dsi);
 
-	return 0;
+	if (!te_sync)
+		mtk_dsi_link_put(dsi);
 }
 
 static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)
@@ -1849,6 +1920,9 @@ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
 	u32 dsi_mode, txrx_ctrl = 0;
 	int ret, i;
 
+	/* from here to the end no frame starts between these registers */
+	mtk_dsi_link_get(dsi);
+
 	dsi_mode = readl(dsi->regs + DSI_MODE_CTRL);
 	if (dsi_mode & MODE) {
 		mtk_dsi_stop(dsi);
@@ -1918,6 +1992,8 @@ restore_dsi_mode:
 		mtk_dsi_set_mode(dsi);
 		mtk_dsi_start(dsi);
 	}
+
+	mtk_dsi_link_put(dsi);
 
 	return ret < 0 ? ret : recv_cnt;
 }
@@ -2038,6 +2114,7 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	dsi->host.dev = dev;
 
 	init_waitqueue_head(&dsi->irq_wait_queue);
+	mutex_init(&dsi->link_lock);
 	spin_lock_init(&dsi->frame_lock);
 	dsi->dev = dev;
 

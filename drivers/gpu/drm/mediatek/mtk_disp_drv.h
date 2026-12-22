@@ -56,8 +56,8 @@ void mtk_dsi_ddp_register_vblank_cb(struct device *dev,
 				    void *vblank_cb_data);
 void mtk_dsi_ddp_unregister_vblank_cb(struct device *dev);
 void mtk_dsi_ddp_wait_idle(struct device *dev);
-bool mtk_dsi_ddp_busy(struct device *dev);
-int mtk_dsi_ddp_trigger(struct device *dev);
+bool mtk_dsi_ddp_frame_claim(struct device *dev);
+void mtk_dsi_ddp_trigger(struct device *dev);
 
 int mtk_gamma_clk_enable(struct device *dev);
 void mtk_gamma_clk_disable(struct device *dev);
