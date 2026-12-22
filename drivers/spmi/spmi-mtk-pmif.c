@@ -59,6 +59,7 @@ struct pmif_bus {
 	void __iomem	*spmimst_base;
 	struct spmi_controller *ctrl;
 	struct irq_domain *dom;
+	unsigned int unhandled;
 	int irq;
 	struct clk_bulk_data clks[PMIF_MAX_CLKS];
 	size_t nclks;
@@ -471,44 +472,53 @@ static int pmif_spmi_write_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
 	return 0;
 }
 
+#define PMIF_RCS_STORM_LIMIT	10000
+
 static void mtk_spmi_handle_chained_irq(struct irq_desc *desc)
 {
 	struct pmif_bus *pbus = irq_desc_get_handler_data(desc);
 	struct irq_chip *chip = irq_desc_get_chip(desc);
 	struct pmif *arb = to_mtk_pmif(pbus->ctrl);
-	u8 regidx_min, regidx_max;
 	bool irq_handled = false;
 	unsigned int i;
 
-	regidx_min = pbus->irq_min_sid / 4;
-	regidx_min += SPMI_SLV_3_0_EINT;
-
-	regidx_max = pbus->irq_max_sid / 4;
-	regidx_max += SPMI_SLV_3_0_EINT;
-
 	chained_irq_enter(chip, desc);
 
-	for (i = regidx_min; i <= regidx_max; i++) {
+	for (i = SPMI_SLV_3_0_EINT; i <= SPMI_SLV_F_C_EINT; i++) {
 		u32 val = mtk_spmi_readl(arb, pbus, i);
+		u32 stray = 0;
 
 		while (val) {
-			u8 bit = __ffs(val);
-			u8 bank = bit / 7;
+			u8 bank = __ffs(val) / 8;
 			u8 sid = ((i - SPMI_SLV_3_0_EINT) * 4) + bank;
+			u32 bank_mask = PMIF_RCS_IRQ_MASK << (8 * bank);
 
-			val &= ~(PMIF_RCS_IRQ_MASK << (8 * bank));
+			val &= ~bank_mask;
 
-			/* Check if IRQs for this SID are enabled */
-			if (!(pbus->irq_en & BIT(sid)))
+			if (!(pbus->irq_en & BIT(sid))) {
+				stray |= bank_mask;
 				continue;
+			}
 
+			mtk_spmi_writel(arb, pbus, bank_mask, i);
 			generic_handle_domain_irq_safe(pbus->dom, sid);
 			irq_handled = true;
 		}
+
+		if (stray)
+			mtk_spmi_writel(arb, pbus, stray, i);
 	}
 
-	if (!irq_handled)
-		handle_bad_irq(desc);
+	if (irq_handled) {
+		pbus->unhandled = 0;
+	} else if (++pbus->unhandled > PMIF_RCS_STORM_LIMIT) {
+		pr_err("spmi-mtk-pmif: RCS interrupt storm, disabling it (EINT %08x %08x %08x %08x)\n",
+		       mtk_spmi_readl(arb, pbus, SPMI_SLV_3_0_EINT),
+		       mtk_spmi_readl(arb, pbus, SPMI_SLV_7_4_EINT),
+		       mtk_spmi_readl(arb, pbus, SPMI_SLV_B_8_EINT),
+		       mtk_spmi_readl(arb, pbus, SPMI_SLV_F_C_EINT));
+		irq_set_chained_handler_and_data(pbus->irq, NULL, NULL);
+	}
 
 	chained_irq_exit(chip, desc);
 }
