@@ -208,6 +208,20 @@ struct tcpci;
  * @set_orientation:
  *		Optional; Enable setting the connector orientation
  *		CONFIG_STANDARD_OUTPUT (0x18) bit0.
+ * @init_port:
+ *		Optional; Replaces the whole standard port initialization, for
+ *		controllers whose alerts are set up and cleared by the chip
+ *		level driver instead of tcpci_irq().
+ * @get_vbus:
+ *		Optional; Reads VBUS presence from vendor registers instead of
+ *		POWER_STATUS. Returns 1 when VBUS is present, 0 otherwise.
+ * @set_sink_rd:
+ *		Optional; Applies Rd to both CC pins. When set, Rd also stays on
+ *		both pins while attached: setting the polarity only changes the
+ *		plug orientation bit, and APPLY_RC is not used. Only for ports
+ *		that are always a sink and do not supply VCONN.
+ * @set_current_limit:
+ *		Optional; Called with the current and voltage the sink may use.
  */
 struct tcpci_data {
 	struct regmap *regmap;
@@ -218,6 +232,11 @@ struct tcpci_data {
 	unsigned char set_orientation:1;
 
 	int (*init)(struct tcpci *tcpci, struct tcpci_data *data);
+	int (*init_port)(struct tcpci *tcpci, struct tcpci_data *data);
+	int (*get_vbus)(struct tcpci *tcpci, struct tcpci_data *data);
+	int (*set_sink_rd)(struct tcpci *tcpci, struct tcpci_data *data);
+	int (*set_current_limit)(struct tcpci *tcpci, struct tcpci_data *data,
+				 u32 max_ma, u32 mv);
 	int (*set_vconn)(struct tcpci *tcpci, struct tcpci_data *data,
 			 bool enable);
 	int (*start_drp_toggling)(struct tcpci *tcpci, struct tcpci_data *data,
