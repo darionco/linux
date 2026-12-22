@@ -97,6 +97,10 @@ static int tcpci_set_cc(struct tcpc_dev *tcpc, enum typec_cc_status cc)
 	if (ret < 0)
 		return ret;
 
+	/* Handle vendor sink termination */
+	if (cc == TYPEC_CC_RD && tcpci->data->set_sink_rd)
+		return tcpci->data->set_sink_rd(tcpci, tcpci->data);
+
 	vconn_pres = !!(reg & TCPC_POWER_STATUS_VCONN_PRES);
 	if (vconn_pres) {
 		ret = regmap_read(tcpci->regmap, TCPC_TCPC_CTRL, &reg);
@@ -257,6 +261,13 @@ static int tcpci_set_polarity(struct tcpc_dev *tcpc,
 	unsigned int reg;
 	int ret;
 	enum typec_cc_status cc1, cc2;
+
+	/* Rd stays on both pins, only the orientation changes */
+	if (tcpci->data->set_sink_rd)
+		return regmap_update_bits(tcpci->regmap, TCPC_TCPC_CTRL,
+					  TCPC_TCPC_CTRL_ORIENTATION,
+					  (polarity == TYPEC_POLARITY_CC2) ?
+					  TCPC_TCPC_CTRL_ORIENTATION : 0);
 
 	/* Obtain Rp setting from role control */
 	ret = regmap_read(tcpci->regmap, TCPC_ROLE_CTRL, &reg);
@@ -498,11 +509,22 @@ static int tcpci_set_pd_rx(struct tcpc_dev *tcpc, bool enable)
 	return 0;
 }
 
+static int tcpci_set_current_limit(struct tcpc_dev *tcpc, u32 max_ma, u32 mv)
+{
+	struct tcpci *tcpci = tcpc_to_tcpci(tcpc);
+
+	return tcpci->data->set_current_limit(tcpci, tcpci->data, max_ma, mv);
+}
+
 static int tcpci_get_vbus(struct tcpc_dev *tcpc)
 {
 	struct tcpci *tcpci = tcpc_to_tcpci(tcpc);
 	unsigned int reg;
 	int ret;
+
+	/* Handle vendor VBUS detection */
+	if (tcpci->data->get_vbus)
+		return tcpci->data->get_vbus(tcpci, tcpci->data);
 
 	ret = regmap_read(tcpci->regmap, TCPC_POWER_STATUS, &reg);
 	if (ret < 0)
@@ -654,6 +676,10 @@ static int tcpci_init(struct tcpc_dev *tcpc)
 	unsigned long timeout = jiffies + msecs_to_jiffies(2000); /* XXX */
 	unsigned int reg;
 	int ret;
+
+	/* Handle vendor port init */
+	if (tcpci->data->init_port)
+		return tcpci->data->init_port(tcpci, tcpci->data);
 
 	while (time_before_eq(jiffies, timeout)) {
 		ret = regmap_read(tcpci->regmap, TCPC_POWER_STATUS, &reg);
@@ -859,7 +885,8 @@ struct tcpci *tcpci_register_port(struct device *dev, struct tcpci_data *data)
 	tcpci->tcpc.get_vbus = tcpci_get_vbus;
 	tcpci->tcpc.set_vbus = tcpci_set_vbus;
 	tcpci->tcpc.set_cc = tcpci_set_cc;
-	tcpci->tcpc.apply_rc = tcpci_apply_rc;
+	if (!tcpci->data->set_sink_rd)
+		tcpci->tcpc.apply_rc = tcpci_apply_rc;
 	tcpci->tcpc.get_cc = tcpci_get_cc;
 	tcpci->tcpc.set_polarity = tcpci_set_polarity;
 	tcpci->tcpc.set_vconn = tcpci_set_vconn;
@@ -874,6 +901,9 @@ struct tcpci *tcpci_register_port(struct device *dev, struct tcpci_data *data)
 	tcpci->tcpc.set_partner_usb_comm_capable = tcpci_set_partner_usb_comm_capable;
 	tcpci->tcpc.cable_comm_capable = tcpci_cable_comm_capable;
 	tcpci->tcpc.attempt_vconn_swap_discovery = tcpci_attempt_vconn_swap_discovery;
+
+	if (tcpci->data->set_current_limit)
+		tcpci->tcpc.set_current_limit = tcpci_set_current_limit;
 
 	if (tcpci->data->check_contaminant)
 		tcpci->tcpc.check_contaminant = tcpci_check_contaminant;
