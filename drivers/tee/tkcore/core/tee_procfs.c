@@ -415,7 +415,7 @@ static int create_entry(struct tee *tee)
 	}
 
 	tee_proc_log_file = proc_create_data("tkcore_log",
-		0444, tee_proc_dir, &log_tee_ops, (void *) tee);
+		0400, tee_proc_dir, &log_tee_ops, (void *) tee);
 
 	if (tee_proc_log_file == NULL) {
 		pr_err("proc_create failed\n");
