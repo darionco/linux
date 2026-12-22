@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * MediaTek MT6369 PMIC LDO regulators (SPMI).
- *
- * Covers the LDOs used on MT6878 boards so far: VMCH (SD card supply),
- * VMC (SD card I/O), VTP (touch panel) and VIBR (vibration motor). Register layout from the
- * MT6369 values used by the vendor driver.
+ * Register layout from the MT6369 values used by the vendor driver.
  */
 
 #include <linux/delay.h>
@@ -16,10 +13,12 @@
 #include <linux/spmi.h>
 
 #define MT6369_HWCID			0x0009
+#define MT6369_LDO_VFP_EN		0x1c07
 #define MT6369_LDO_VMCH_EN		0x1c95
 #define MT6369_LDO_VMC_EN		0x1ca4
 #define MT6369_LDO_VTP_EN		0x1c15
 #define MT6369_LDO_VIBR_EN		0x1bc1
+#define MT6369_VFP_VOSEL		0x1da1
 #define MT6369_VMCH_VOSEL		0x1da9
 #define MT6369_VMC_VOSEL		0x1dad
 #define MT6369_VTP_VOSEL		0x1da5
@@ -32,6 +31,7 @@ enum mt6369_regulator_id {
 	MT6369_ID_VMC,
 	MT6369_ID_VTP,
 	MT6369_ID_VIBR,
+	MT6369_ID_VFP,
 	MT6369_MAX_REGULATOR,
 };
 
@@ -72,6 +72,7 @@ static const struct regulator_desc mt6369_regulators[] = {
 	MT6369_LDO(VMC, "vmc", MT6369_LDO_VMC_EN, MT6369_VMC_VOSEL),
 	MT6369_LDO(VTP, "vtp", MT6369_LDO_VTP_EN, MT6369_VTP_VOSEL),
 	MT6369_LDO(VIBR, "vibr", MT6369_LDO_VIBR_EN, MT6369_VIBR_VOSEL),
+	MT6369_LDO(VFP, "vfp", MT6369_LDO_VFP_EN, MT6369_VFP_VOSEL),
 };
 
 static const struct regmap_config mt6369_regmap_config = {
@@ -111,6 +112,16 @@ static int mt6369_regulator_probe(struct spmi_device *sdev)
 	config.regmap = regmap;
 
 	for (i = 0; i < ARRAY_SIZE(mt6369_regulators); i++) {
+		if (i == MT6369_ID_VFP) {
+			struct device_node *regs __free(device_node) =
+				of_get_available_child_by_name(dev->of_node, "regulators");
+			struct device_node *vfp __free(device_node) =
+				of_get_available_child_by_name(regs, "vfp");
+
+			if (!vfp)
+				continue;
+		}
+
 		rdev = devm_regulator_register(dev, &mt6369_regulators[i], &config);
 		if (IS_ERR(rdev))
 			return dev_err_probe(dev, PTR_ERR(rdev), "failed to register %s\n",
