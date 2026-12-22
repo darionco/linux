@@ -113,7 +113,7 @@ struct mt6375_chg {
 	struct regmap *regmap;
 	struct power_supply *psy;
 	struct mutex lock;
-	struct work_struct attach_work;
+	struct delayed_work attach_work;
 	struct delayed_work temp_work;
 	enum power_supply_usb_type usb_type;
 	int health;
@@ -254,15 +254,21 @@ static int mt6375_chg_apply_port(struct mt6375_chg *chg, unsigned int port)
 static void mt6375_chg_attach_work(struct work_struct *work)
 {
 	struct mt6375_chg *chg = container_of(work, struct mt6375_chg,
-					      attach_work);
+					      attach_work.work);
 	unsigned int val, port = MT6375_PORT_NOINFO;
 	bool online, boot;
 	int ret;
 
 	mutex_lock(&chg->lock);
 	ret = regmap_read(chg->regmap, MT6375_REG_CHG_STAT0, &val);
-	if (ret)
+	if (ret) {
+		/* A source nobody knows about must not charge the battery. */
+		dev_err(chg->dev, "failed to read VBUS state: %d, charging held\n", ret);
+		mt6375_chg_force_default(chg);
+		mt6375_chg_hold(chg);
+		mod_delayed_work(system_dfl_wq, &chg->attach_work, MT6375_POLICY_RETRY);
 		goto out_unlock;
+	}
 	online = val & MT6375_PWR_RDY;
 	boot = chg->boot_port;
 	chg->boot_port = false;
@@ -541,7 +547,7 @@ static irqreturn_t mt6375_chg_attach_irq(int irq, void *data)
 {
 	struct mt6375_chg *chg = data;
 
-	queue_work(system_dfl_wq, &chg->attach_work);
+	mod_delayed_work(system_dfl_wq, &chg->attach_work, 0);
 	return IRQ_HANDLED;
 }
 
@@ -635,8 +641,8 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(chg->psy),
 				     "failed to register power supply\n");
 
-	ret = devm_work_autocancel(dev, &chg->attach_work,
-				   mt6375_chg_attach_work);
+	ret = devm_delayed_work_autocancel(dev, &chg->attach_work,
+					   mt6375_chg_attach_work);
 	if (ret)
 		return ret;
 	ret = devm_delayed_work_autocancel(dev, &chg->temp_work,
@@ -655,7 +661,7 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 					     irqs[i].name);
 	}
 
-	queue_work(system_dfl_wq, &chg->attach_work);
+	mod_delayed_work(system_dfl_wq, &chg->attach_work, 0);
 	return 0;
 }
 
