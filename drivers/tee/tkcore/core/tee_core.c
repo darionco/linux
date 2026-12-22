@@ -28,7 +28,6 @@
 #include <linux/uaccess.h>
 #include <asm-generic/ioctl.h>
 #include <linux/sched.h>
-#include <linux/version.h>
 
 #ifdef CONFIG_COMPAT
 #include <linux/compat.h>
@@ -57,34 +56,9 @@ bool __attribute__((weak)) plat_cpu_is_big(int cpu)
 
 int __attribute__((weak)) plat_tee_init(void) { return 0; }
 
-#if defined(CONFIG_ARM)
-
-#include <asm/mach/map.h>
-#include <linux/io.h>
-
-void *__arm_ioremap(unsigned long phys_addr, size_t size, unsigned int mtype)
-{
-	phys_addr_t last_addr;
-	unsigned long offset = phys_addr & ~PAGE_MASK;
-	unsigned long pfn = __phys_to_pfn(phys_addr);
-
-	last_addr = phys_addr + size - 1;
-	if (!size || last_addr < phys_addr)
-		return NULL;
-
-	return __arm_ioremap_pfn(pfn, offset, size, mtype);
-}
-
-#endif
 void *tee_map_cached_shm(unsigned long pa, size_t len)
 {
-#if defined(CONFIG_ARM64)
 	return ioremap_cache(pa, len);
-#elif defined(CONFIG_ARM)
-	return __arm_ioremap(pa, len, MT_MEMORY_RW);
-#else
-#error "tee_map_cached_shm() not implemented for this platform"
-#endif
 }
 EXPORT_SYMBOL(tee_map_cached_shm);
 
@@ -94,32 +68,8 @@ void tee_unmap_cached_shm(void *va)
 }
 EXPORT_SYMBOL(tee_unmap_cached_shm);
 
-
 /* Store the class misc reference */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)
-/*
- * linux version before 6.4.0 use non-static
- * argument for class_find_device()
- */
-static struct class *misc_class;
-#else
 static const struct class *misc_class;
-#endif
-
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0)
-
-static int device_match_name(struct device *device, const void *devname)
-{
-	struct tee *tee = dev_get_drvdata(device);
-
-	if (WARN_ON(!tee))
-		return 0;
-
-	return !strncmp(devname, tee->name, sizeof(tee->name));
-}
-
-#endif
 
 /*
  * For the kernel api.
@@ -194,7 +144,6 @@ int __tee_get(struct tee *tee)
 	return ret;
 }
 EXPORT_SYMBOL(__tee_get);
-
 
 /**
  * tee_get - increases refcount of the tee
@@ -318,7 +267,6 @@ static int tee_do_shm_alloc(struct tee_context *ctx,
 	struct tee *tee = ctx->tee;
 
 	WARN_ON(!ctx->usr_client);
-
 
 	if (copy_from_user(&k_shm, (void *)u_shm, sizeof(struct tee_shm_io))) {
 		pr_err("copy_from_user failed\n");

@@ -16,16 +16,8 @@
 
 #include "tee_mem.h"
 
-#define _DUMP_INFO_ALLOCATOR 0
-#define USE_DEVM_ALLOC 1
-
-#ifndef USE_DEVM_ALLOC
-#define _KMALLOC(s, f) kmalloc(s, f)
-#define _KFREE(a)	kfree(a)
-#else
 #define _KMALLOC(s, f)	devm_kzalloc(dev, s, f)
 #define _KFREE(a)		devm_kfree(dev, a)
-#endif
 
 /**
  * \struct mem_chunk
@@ -67,51 +59,6 @@ struct shm_pool {
 	bool cached;		/* true if pool is cacheable */
 	struct list_head mchunks;	/* Head of memory chunk/block list */
 };
-
-#define __CALCULATE_RATIO_MEM_USED(a) (((a->used)*100)/(a->size))
-
-/**
- * \brief Dumps the information of the shared memory pool
- *
- * \param pool           Pointer on the pool
- * \param detailforced   Flag to force the log for the detailed information
- *
- * Dump/log the meta data of the shared memory pool on the standard output.
- *
- */
-void tee_shm_pool_dump(struct device *dev, struct shm_pool *pool, bool forced)
-{
-	struct mem_chunk *chunk;
-
-	if (WARN_ON(!dev || !pool))
-		return;
-
-	pr_info(
-		"%s() poolH(0x%p) pAddr=0x%p vAddr=0x%p size=%zu used=%zu(%zu%%)\n",
-		__func__,
-		(void *) pool,
-		(void *) pool->paddr,
-		(void *) pool->vaddr,
-		pool->size, pool->used, __CALCULATE_RATIO_MEM_USED(pool));
-
-	if ((pool->used != 0) || (forced == true)) {
-		pr_info("  \\ HEAD next:[0x%p] prev:[0x%p]\n",
-			 (void *)pool->mchunks.next,
-			 (void *)pool->mchunks.prev);
-
-		pr_info(
-			 "  |-[@]        next       prev       pAddr      size     refCount\n");
-
-		list_for_each_entry(chunk, &pool->mchunks, node) {
-			pr_info("  | [0x%p] 0x%p 0x%p 0x%p %08zu %d\n",
-				 (void *)chunk,
-				 (void *)chunk->node.next,
-				 (void *)chunk->node.prev,
-				 (void *)chunk->paddr,
-				 chunk->size, chunk->counter);
-		}
-	}
-}
 
 bool tee_shm_pool_is_cached(struct shm_pool *pool)
 {
@@ -176,10 +123,6 @@ struct shm_pool *tee_shm_pool_create(struct device *dev, size_t shm_size,
 	/* Adds the new entry immediately after the list head */
 	list_add(&(chunk->node), &(pool->mchunks));
 
-#if defined(_DUMP_INFO_ALLOCATOR) && (_DUMP_INFO_ALLOCATOR > 0)
-	tee_shm_pool_dump(dev, pool, true);
-#endif
-
 	mutex_unlock(&pool->lock);
 	return pool;
 
@@ -223,10 +166,6 @@ void tee_shm_pool_destroy(struct device *dev, struct shm_pool *pool)
 
 	if (WARN_ON(!dev || !pool))
 		return;
-
-#if defined(_DUMP_INFO_ALLOCATOR) && (_DUMP_INFO_ALLOCATOR > 0)
-	tee_shm_pool_dump(dev, pool, true);
-#endif
 
 	tee_shm_pool_reset(dev, pool);
 
@@ -481,10 +420,6 @@ unsigned long tkcore_shm_pool_alloc(struct device *dev,
 
 		mutex_unlock(&pool->lock);
 
-#if defined(_DUMP_INFO_ALLOCATOR) && (_DUMP_INFO_ALLOCATOR > 1)
-		tee_shm_pool_dump(dev, pool, false);
-#endif
-
 		return betterchunk->paddr;
 	}
 
@@ -499,10 +434,6 @@ failed_out:
 	pr_err(
 		"%s() FAILED, size=0x%zx, align=0x%zx free=%zu\n",
 		__func__, size, alignment, pool->size - pool->used);
-
-#if defined(_DUMP_INFO_ALLOCATOR) && (_DUMP_INFO_ALLOCATOR > 1)
-	tee_shm_pool_dump(dev, pool, true);
-#endif
 
 	return 0UL;
 }
@@ -525,10 +456,6 @@ int tkcore_shm_pool_free(struct device *dev, struct shm_pool *pool,
 
 	if (WARN_ON(!dev || !pool))
 		return -EINVAL;
-
-#if defined(_DUMP_INFO_ALLOCATOR) && (_DUMP_INFO_ALLOCATOR > 1)
-	tee_shm_pool_dump(dev, pool, false);
-#endif
 
 	mutex_lock(&pool->lock);
 
@@ -574,9 +501,6 @@ int tkcore_shm_pool_free(struct device *dev, struct shm_pool *pool,
 				}
 				mutex_unlock(&pool->lock);
 
-#if defined(_DUMP_INFO_ALLOCATOR) && (_DUMP_INFO_ALLOCATOR > 1)
-				tee_shm_pool_dump(dev, pool, false);
-#endif
 				return 0;
 
 			} else {
@@ -588,9 +512,6 @@ int tkcore_shm_pool_free(struct device *dev, struct shm_pool *pool,
 
 out_failed:
 	mutex_unlock(&pool->lock);
-#if defined(_DUMP_INFO_ALLOCATOR) && (_DUMP_INFO_ALLOCATOR > 1)
-	tee_shm_pool_dump(dev, pool, false);
-#endif
 
 	pr_warn("shm_pool_free failed: paddr=0x%lx not found\n",
 		paddr);
@@ -626,9 +547,6 @@ bool tee_shm_pool_incref(struct device *dev, struct shm_pool *pool,
 		if (chunk->paddr == paddr) {
 			chunk->counter++;
 
-#if defined(_DUMP_INFO_ALLOCATOR) && (_DUMP_INFO_ALLOCATOR > 0)
-			tee_shm_pool_dump(dev, pool, false);
-#endif
 			mutex_unlock(&pool->lock);
 			return true;
 		}

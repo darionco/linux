@@ -26,14 +26,11 @@
 #include <linux/io.h>
 #include <linux/delay.h>
 #include <linux/slab.h>
-#include <linux/version.h>
 #include <linux/init.h>
 
-#ifdef CONFIG_OF
 #include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/of_reserved_mem.h>
-#endif
 
 #include <linux/tee_tkcore.h>
 #include <linux/tee_ioc.h>
@@ -524,7 +521,6 @@ static void *alloc_tee_arg(struct tee_tz *ptee, unsigned long *p, size_t l)
 
 	vaddr = tee_shm_pool_p2v(DEV, ptee->shm_pool, *p);
 
-
 	return vaddr;
 }
 
@@ -798,7 +794,6 @@ static int tz_cancel(struct tee_session *sess, struct tee_cmd *cmd)
 	tee = sess->ctx->tee;
 	ptee = tee->priv;
 
-
 	arg = alloc_tee_arg(ptee, &parg, TEESMC_GET_ARG_SIZE(0));
 	if (arg == NULL) {
 		free_tee_arg(ptee, parg);
@@ -976,8 +971,6 @@ static int tz_shm_inc_ref(struct tee_shm *shm)
 
 #define DEFAULT_SHM_LENGTH_SHIFT	22
 
-#ifdef CONFIG_OF
-
 #define TZDRV_RESERVED_MEM_COMPAT "trustkernel,shared_mem"
 
 static struct reserved_mem *tee_shared_mem = NULL;
@@ -1023,13 +1016,10 @@ static void init_tkcore_shared_mem(void)
 
 #endif
 
-#endif
-
 static int get_shared_memory(unsigned long *base,
 		size_t *length,
 		bool *allocated)
 {
-#ifdef CONFIG_OF
 
 	init_tkcore_shared_mem();
 
@@ -1043,7 +1033,6 @@ static int get_shared_memory(unsigned long *base,
 			*base, (unsigned long) *length);
 
 	*allocated = false;
-#endif
 
 	return 0;
 
@@ -1216,7 +1205,6 @@ static int init_log(struct tee_tz *ptee)
 	unsigned long va;
 	size_t length = 1ul << LOG_BUFFER_SIZE_SHIFT;
 
-#ifdef CONFIG_OF
 	struct device_node *node;
 
 	node = of_find_compatible_node(NULL, NULL,
@@ -1227,9 +1215,6 @@ static int init_log(struct tee_tz *ptee)
 		pr_err("device node not found\n");
 		irq_num = 0;
 	}
-#else
-	irq_num = 0;
-#endif
 
 	va = __get_free_pages(GFP_KERNEL,
 		LOG_BUFFER_SIZE_SHIFT - PAGE_SHIFT);
@@ -1488,22 +1473,12 @@ static int tkcore_smc_probe(struct platform_device *pdev)
 	return 0;
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
-static int tkcore_smc_remove(struct platform_device *pdev)
-{
-	struct tee *tee = platform_get_drvdata(pdev);
-
-	tee_tz_free((struct tee_tz *) tee->priv);
-	return 0;
-}
-#else
 static void tkcore_smc_remove(struct platform_device *pdev)
 {
 	struct tee *tee = platform_get_drvdata(pdev);
 
 	tee_tz_free((struct tee_tz *) tee->priv);
 }
-#endif
 
 static const struct of_device_id tkcore_smc_device_id[] = {
 	{
@@ -1551,71 +1526,14 @@ static int build_mem_share_handle_ffa(struct tee_tz *ptee,
 		unsigned long *ptr_handle, uint32_t *ptr_flags)
 {
 	/* we currently do not use memory sharing via FFA abi */
-#if defined(USE_FFA_MEM_SHARE_API)
-	int r;
-
-	struct ffa_device *ffa_dev = to_ffa_dev(ptee->tee->dev);
-	const struct ffa_mem_ops *mem_ops = ffa_dev->ops->mem_ops;
-
-	struct ffa_mem_region_attributes mem_attr = {
-		.receiver = ffa_dev->vm_id,
-		.attrs = FFA_MEM_RW,
-	};
-
-	struct ffa_mem_ops_args args = {
-		.use_txbuf = true,
-		.attrs = &mem_attr,
-		.nattrs = 1,
-	};
-
-	struct sg_table sgt;
-
-	r = sg_alloc_table(&sgt, 1, GFP_KERNEL);
-	if (r) {
-		pr_err("alloc sgt failed with %d\n", r);
-		return r;
-	}
-
-	sg_set_page(sgt.sgl, pfn_to_page(mem_share_base_pa >> PAGE_SHIFT),
-		size, mem_share_base_pa & (PAGE_SIZE - 1));
-
-	args.sg = sgt.sgl;
-	r = mem_ops->memory_share(&args);
-	sg_free_table(&sgt);
-
-	if (r != 0) {
-		pr_err("share mem failed with %d\n", r);
-		return r;
-	}
-
-	*ptr_handle = args.g_handle;
-	*ptr_flags = (!!cacheable) | FLAG_FFA_HANDLE;
-
-	return 0;
-#else
 	return build_mem_share_handle_smc(ptee, mem_share_base_pa,
 		size, cacheable, ptr_handle, ptr_flags);
-#endif
 }
 
 static void free_mem_share_handle_ffa(struct tee_tz *ptee,
 		unsigned long handle)
 {
-#if defined(USE_FFA_MEM_SHARE_API)
-	int r;
-
-	struct ffa_device *ffa_dev = to_ffa_dev(ptee->tee->dev);
-	const struct ffa_mem_ops *mem_ops = ffa_dev->ops->mem_ops;
-
-	r = mem_ops->memory_reclaim(handle, 0);
-	if (r != 0) {
-		pr_err("reclaim memory failed with %d\n", r);
-		return;
-	}
-
-#else
 	free_mem_share_handle_smc(ptee, handle);
-#endif
 }
 
 static int invoke_tee_ffa(struct tee_tz *ptee, uint32_t fid,
@@ -1654,10 +1572,6 @@ static int tkcore_ffa_probe(struct ffa_device *ffa_dev)
 {
 	int rc;
 	struct tee *tee;
-
-#if !defined(CONFIG_ARM64)
-	ffa_dev->ops->mode_32bit_set(ffa_dev);
-#endif
 
 	rc = tee_tz_new(&ffa_dev->dev, ffa_dev->id, invoke_tee_ffa,
 		build_mem_share_handle_ffa, free_mem_share_handle_ffa,
@@ -1740,11 +1654,6 @@ static __exit void tkcore_drv_exit(void)
 		tkcore_smc_abi_unregister();
 }
 
-#if 0
-#ifndef MODULE
-rootfs_initcall(tkcore_drv_int);
-#endif
-#endif
 module_init(tkcore_drv_init);
 module_exit(tkcore_drv_exit);
 

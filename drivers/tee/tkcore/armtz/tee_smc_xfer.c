@@ -23,25 +23,11 @@
 #include <linux/hrtimer.h>
 #include <linux/ktime.h>
 #include <linux/workqueue.h>
-#include <linux/version.h>
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 11, 0)
-#include <linux/init.h>
-#endif
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 6, 0)
-#include <linux/notifier.h>
-#endif
-
-
-#define TKCORE_BL
-
-#ifdef TKCORE_BL
 #include <linux/kthread.h>
 #include <linux/cpumask.h>
 #include <linux/sched.h>
 #include <asm/topology.h>
-#endif
 
 #include <linux/tee_clkmgr.h>
 #include <linux/tee_tkcore.h>
@@ -51,8 +37,6 @@
 
 #include "tee_tz_priv.h"
 #include "smc_abi_helper.h"
-
-#ifdef TKCORE_BL
 
 static int nr_cpus __read_mostly;
 
@@ -72,8 +56,6 @@ struct tee_task {
 	struct work_struct work;
 };
 
-#endif
-
 struct tee_task_ctl {
 	/* guarantee the mutual-exlusiveness of smc */
 	struct mutex g_lock;
@@ -84,7 +66,6 @@ struct tee_task_ctl {
 	atomic_t nr_waiting_cmds;
 	struct completion smc_comp;
 
-#ifdef TKCORE_BL
 	/*
 	 * records information for the big cpus that are locked
 	 * in the online state due to running smc commands
@@ -92,13 +73,8 @@ struct tee_task_ctl {
 	int *tasks;
 	spinlock_t task_lock;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 6, 0)
-	struct notifier_block cpu_notifier;
-#else
 	enum cpuhp_state tkcore_cpuhp_state;
-#endif
 	struct workqueue_struct *wq;
-#endif
 
 	/* statistics information */
 	s64 max_smc_time;
@@ -191,8 +167,6 @@ out:
 	mutex_unlock(&ctl->g_lock);
 }
 
-#ifdef TKCORE_BL
-
 /* callers shall hold cpu->task_lock */
 static inline void lock_cpu(struct tee_task_ctl *ctl, int cpu)
 {
@@ -222,35 +196,6 @@ static inline bool cpu_locked(struct tee_task_ctl *ctl, int cpu)
 	return locked;
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 6, 0)
-static int
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 11, 0)
-__cpuinit
-#endif
-tee_cpu_callback(struct notifier_block *self,
-		unsigned long action, void *hcpu)
-{
-	int cpu = (int) ((unsigned long) hcpu);
-
-	struct tee_task_ctl *ctl = &tee_task_ctl;
-
-	if (unlikely(cpu >= nr_cpus)) {
-		pr_err("Bad cpu: %d\n", cpu);
-		return NOTIFY_BAD;
-	}
-
-	switch (action) {
-		case CPU_DOWN_PREPARE:
-		/* fall-through */
-		case CPU_DOWN_PREPARE_FROZEN:
-			return cpu_locked(ctl, cpu) ? NOTIFY_BAD : NOTIFY_OK;
-		default:
-			break;
-	}
-
-	return NOTIFY_OK;
-}
-#else
 static int tee_cpu_prepare_down(unsigned int cpu)
 {
 	struct tee_task_ctl *ctl = &tee_task_ctl;
@@ -262,7 +207,6 @@ static int tee_cpu_prepare_down(unsigned int cpu)
 
 	return cpu_locked(ctl, cpu) ? -1 : 0;
 }
-#endif
 
 extern void handle_rpc(struct tee_tz *ptee, struct invoke_tee_response *resp);
 
@@ -330,11 +274,7 @@ static int post_tee_task(struct tee_tz *ptee,
 	while (picked_cpu < 0) {
 		int candidate_cpu;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)
-		get_online_cpus();
-#else
 		cpus_read_lock();
-#endif
 		picked_cpu = find_matched_cpu(ctl, aff);
 
 		spin_lock(&ctl->task_lock);
@@ -342,11 +282,7 @@ static int post_tee_task(struct tee_tz *ptee,
 			lock_cpu(ctl, picked_cpu);
 		spin_unlock(&ctl->task_lock);
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)
-		put_online_cpus();
-#else
 		cpus_read_unlock();
-#endif
 
 		if (picked_cpu >= 0) {
 			if (WARN_ON(!queue_work_on(picked_cpu, ctl->wq, &task.work))) {
@@ -362,11 +298,7 @@ static int post_tee_task(struct tee_tz *ptee,
 			}
 
 			candidate_cpu = aff->ops->get_candidate_cpu(aff->priv);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 7, 0)
-			r = cpu_up(candidate_cpu);
-#else
 			r = add_cpu(candidate_cpu);
-#endif
 			if (r != 0) {
 				pr_warn("cpu_on(%d) failed with ret: %d\n",
 					candidate_cpu, r);
@@ -479,12 +411,6 @@ static int platform_bl_init(struct tee_task_ctl *ctl)
 		goto err;
 	}
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 6, 0)
-	memset(&ctl->cpu_notifier, 0, sizeof(ctl->cpu_notifier));
-
-	ctl->cpu_notifier.notifier_call = tee_cpu_callback;
-	register_cpu_notifier(&ctl->cpu_notifier);
-#else
 	r = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN,
 		"tee/tkcore_tzdrv:cpu_listener",
 		NULL, tee_cpu_prepare_down);
@@ -492,7 +418,6 @@ static int platform_bl_init(struct tee_task_ctl *ctl)
 		goto err;
 
 	ctl->tkcore_cpuhp_state = r;
-#endif
 	return 0;
 
 err:
@@ -511,11 +436,7 @@ err:
 
 static void platform_bl_deinit(struct tee_task_ctl *ctl)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 6, 0)
-	unregister_cpu_notifier(&ctl->cpu_notifier);
-#else
 	cpuhp_remove_state(ctl->tkcore_cpuhp_state);
-#endif
 
 	destroy_workqueue(ctl->wq);
 	ctl->wq = NULL;
@@ -523,25 +444,6 @@ static void platform_bl_deinit(struct tee_task_ctl *ctl)
 	kfree(ctl->tasks);
 	ctl->tasks = NULL;
 }
-
-#else
-
-static inline void submit_tee_task(struct tee_tz *ptee,
-			struct tee_task_ctl *ctl,
-			const struct tee_task_cpu_affinity *aff,
-			struct invoke_tee_response *p)
-{
-	struct invoke_tee_response last_call;
-
-	(void) aff;
-	do_smc(ptee, ctl, p, &last_call);
-}
-
-static int platform_bl_init(struct tee_task_ctl *ctl) { return 0; }
-
-static void platform_bl_deinit(struct tee_task_ctl *ctl) { }
-
-#endif
 
 static void waiters_enqueue(struct tee_task_ctl *ctl)
 {

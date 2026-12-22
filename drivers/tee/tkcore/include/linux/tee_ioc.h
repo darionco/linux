@@ -17,10 +17,6 @@
 
 #include <linux/tee_kernel_api.h>
 
-#ifndef __KERNEL__
-#define __user
-#endif
-
 /**
  * struct tee_cmd_io - The command sent to an open tee device.
  * @err: Error code (as in Global Platform TEE Client API spec)
