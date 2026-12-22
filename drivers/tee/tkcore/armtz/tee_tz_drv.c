@@ -14,15 +14,11 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
-#if IS_REACHABLE(CONFIG_ARM_FFA_TRANSPORT)
 #include <linux/arm_ffa.h>
-#endif
-
 #include <linux/errno.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
-#include <linux/platform_device.h>
 #include <linux/io.h>
 #include <linux/delay.h>
 #include <linux/slab.h>
@@ -34,7 +30,6 @@
 
 #include <linux/tee_tkcore.h>
 #include <linux/tee_ioc.h>
-#include <linux/arm-smccc.h>
 
 #include <linux/tee_clkmgr.h>
 
@@ -63,6 +58,36 @@
 /*******************************************************************
  * Calling TEE
  *******************************************************************/
+
+int tkcore_invoke(struct tee_tz *ptee, uint32_t fid,
+		  unsigned long a1, unsigned long a2, unsigned long a3,
+		  unsigned long a4, struct invoke_tee_response *tee_resp)
+{
+	int rc;
+	struct ffa_device *ffa_dev = to_ffa_dev(ptee->tee->dev);
+	const struct ffa_msg_ops *msg_ops;
+
+	struct ffa_send_direct_data data = {
+		.data0 = fid,
+		.data1 = a1,
+		.data2 = a2,
+		.data3 = a3,
+		.data4 = a4,
+	};
+
+	msg_ops = ffa_dev->ops->msg_ops;
+	rc = msg_ops->sync_send_receive(ffa_dev, &data);
+	if (rc) {
+		pr_err("Unexpected error %d\n", rc);
+		return rc;
+	}
+
+	tee_resp->a0 = data.data0;
+	tee_resp->a1 = data.data1;
+	tee_resp->a2 = data.data2;
+	tee_resp->a3 = data.data3;
+	return 0;
+}
 
 static void handle_rpc_func_cmd_wait_queue(struct tee_tz *ptee,
 		struct teesmc_arg *arg)
@@ -1057,44 +1082,25 @@ static unsigned long register_shared_mem(struct tee_tz *ptee,
 	int r;
 	struct invoke_tee_response tee_resp;
 
-	unsigned long handle = 0ul;
-	uint32_t register_flags;
-
-	r = ptee->build_mem_share_handle(ptee,
-		shm_base_pa, length, cacheable, &handle, &register_flags);
-	if (r != 0)
+	r = tkcore_invoke(ptee, TEE_SMC(TKCORE_FASTCALL_ADD_SHM),
+			  shm_base_pa, length, cacheable, 0, &tee_resp);
+	if (r)
 		return r;
-
-	r = ptee->invoke_tee(ptee, TEE_SMC(TKCORE_FASTCALL_ADD_SHM),
-		handle, length, register_flags, 0, &tee_resp);
-	if (r) {
-		ptee->free_mem_share_handle(ptee, handle);
-		return r;
-	}
 
 	return tee_resp.a0;
 }
 
 static unsigned long register_log_buffer(struct tee_tz *ptee,
 			unsigned long log_buf_pa, unsigned long length,
-			bool cacheable, bool use_ffa_mem_api)
+			bool cacheable)
 {
 	int r;
-	unsigned long handle = 0ul;
-	uint32_t register_flags;
-
 	struct invoke_tee_response tee_resp;
 
-	r = ptee->build_mem_share_handle(ptee, log_buf_pa, length,
-		cacheable, &handle, &register_flags);
-	if (r != 0)
-		return r;
-
-	r = ptee->invoke_tee(ptee, TEE_SMC(TKCORE_FASTCALL_SET_LOG_BUFFER),
-		handle, length, register_flags, 0, &tee_resp);
+	r = tkcore_invoke(ptee, TEE_SMC(TKCORE_FASTCALL_SET_LOG_BUFFER),
+			  log_buf_pa, length, cacheable, 0, &tee_resp);
 	if (r) {
 		pr_err("setup tee log buffer failed with 0x%x\n", r);
-		ptee->free_mem_share_handle(ptee, handle);
 		return r;
 	}
 
@@ -1107,8 +1113,8 @@ static int retrieve_tos_revision(struct tee_tz *ptee,
 	int r;
 	struct invoke_tee_response tee_resp;
 
-	r = ptee->invoke_tee(ptee, TEE_SMC(CALL_GET_OS_REVISION),
-			0, 0, 0, 0, &tee_resp);
+	r = tkcore_invoke(ptee, TEE_SMC(CALL_GET_OS_REVISION),
+			  0, 0, 0, 0, &tee_resp);
 	if (r)
 		return r;
 
@@ -1224,8 +1230,7 @@ static int init_log(struct tee_tz *ptee)
 		goto err;
 	}
 
-	ret = (int) register_log_buffer(ptee, __pa(va),
-		length, true, false);
+	ret = (int) register_log_buffer(ptee, __pa(va), length, true);
 	if (ret)
 		goto err;
 
@@ -1309,48 +1314,7 @@ const struct tee_ops tee_tz_fops = {
 	.shm_inc_ref = tz_shm_inc_ref,
 };
 
-static int build_mem_share_handle_smc(struct tee_tz *ptee,
-		unsigned long mem_share_base_pa, size_t size, bool cacheable,
-		unsigned long *ptr_handle, uint32_t *ptr_flags)
-{
-	(void) ptee;
-	(void) size;
-
-	*ptr_handle = mem_share_base_pa;
-	*ptr_flags = !!cacheable;
-
-	return 0;
-}
-
-static void free_mem_share_handle_smc(struct tee_tz *ptee,
-		unsigned long handle)
-{
-	(void) ptee;
-	(void) handle;
-}
-
-static int invoke_tee_smc(struct tee_tz *ptee, uint32_t fid,
-		unsigned long a1, unsigned long a2, unsigned long a3,
-		unsigned long a4, struct invoke_tee_response *tee_resp)
-{
-	struct arm_smccc_res res;
-
-	(void) ptee;
-
-	arm_smccc_smc(fid, a1, a2, a3, a4, 0, 0, 0, &res);
-
-	tee_resp->a0 = res.a0;
-	tee_resp->a1 = res.a1;
-	tee_resp->a2 = res.a2;
-	tee_resp->a3 = res.a3;
-
-	return 0;
-}
-
-static int tz_tee_init(struct tee_tz *ptee, struct tee *tee,
-				invoke_tee_fn invoke_tee,
-				build_mem_share_handle_fn build_shm_handle,
-				free_mem_share_handle_fn free_shm_handle)
+static int tz_tee_init(struct tee_tz *ptee, struct tee *tee)
 {
 	int ret = 0;
 
@@ -1366,10 +1330,6 @@ static int tz_tee_init(struct tee_tz *ptee, struct tee *tee,
 	/* initialize tee-ree shared log buffer */
 	ptee->log_buffer = NULL;
 	ptee->log_buffer_size = 0;
-
-	ptee->invoke_tee = invoke_tee;
-	ptee->build_mem_share_handle = build_shm_handle;
-	ptee->free_mem_share_handle = free_shm_handle;
 
 	tee_wait_queue_init(&ptee->wait_queue);
 
@@ -1402,11 +1362,7 @@ static void tz_tee_deinit(struct tee_tz *ptee)
 	tee_wait_queue_exit(&ptee->wait_queue);
 }
 
-static int tee_tz_new(struct device *dev, int dev_id,
-		invoke_tee_fn invoke_tee,
-		build_mem_share_handle_fn build_shm_handle,
-		free_mem_share_handle_fn free_shm_handle,
-		struct tee **ptr_tee)
+static int tee_tz_new(struct device *dev, int dev_id, struct tee **ptr_tee)
 {
 	int ret = 0;
 
@@ -1425,8 +1381,7 @@ static int tee_tz_new(struct device *dev, int dev_id,
 	}
 
 	ptee = tee->priv;
-	ret = tz_tee_init(ptee, tee, invoke_tee,
-		build_shm_handle, free_shm_handle);
+	ret = tz_tee_init(ptee, tee);
 	if (ret)
 		goto bail1;
 
@@ -1457,59 +1412,6 @@ static void tee_tz_free(struct tee_tz *ptee)
 	tee_exit_task();
 }
 
-static int tkcore_smc_probe(struct platform_device *pdev)
-{
-	int ret = 0;
-	struct device *dev = &pdev->dev;
-	struct tee *tee;
-
-	ret = tee_tz_new(dev, pdev->id, invoke_tee_smc,
-		build_mem_share_handle_smc, free_mem_share_handle_smc,
-		&tee);
-	if (ret != 0)
-		return ret;
-
-	platform_set_drvdata(pdev, tee);
-	return 0;
-}
-
-static void tkcore_smc_remove(struct platform_device *pdev)
-{
-	struct tee *tee = platform_get_drvdata(pdev);
-
-	tee_tz_free((struct tee_tz *) tee->priv);
-}
-
-static const struct of_device_id tkcore_smc_device_id[] = {
-	{
-		.compatible = "trustkernel,tzdrv",
-	},
-	{},
-};
-
-static struct platform_driver tkcore_smc_driver = {
-	.probe = tkcore_smc_probe,
-	.remove = tkcore_smc_remove,
-
-	.driver = {
-		.name = "tzdrv",
-		.owner = THIS_MODULE,
-		.of_match_table = tkcore_smc_device_id,
-	},
-};
-
-static int tkcore_smc_abi_register(void)
-{
-	return platform_driver_register(&tkcore_smc_driver);
-}
-
-static void tkcore_smc_abi_unregister(void)
-{
-	platform_driver_unregister(&tkcore_smc_driver);
-}
-
-#if IS_REACHABLE(CONFIG_ARM_FFA_TRANSPORT)
-
 static void tkcore_ffa_remove(struct ffa_device *ffa_dev)
 {
 	struct tee *tee = ffa_dev_get_drvdata(ffa_dev);
@@ -1517,70 +1419,16 @@ static void tkcore_ffa_remove(struct ffa_device *ffa_dev)
 	tee_tz_free((struct tee_tz *) tee->priv);
 }
 
-#define FLAG_FFA_HANDLE (1U << 1)
-
-//#define USE_FFA_MEM_SHARE_API
-
-static int build_mem_share_handle_ffa(struct tee_tz *ptee,
-		unsigned long mem_share_base_pa, size_t size, bool cacheable,
-		unsigned long *ptr_handle, uint32_t *ptr_flags)
-{
-	/* we currently do not use memory sharing via FFA abi */
-	return build_mem_share_handle_smc(ptee, mem_share_base_pa,
-		size, cacheable, ptr_handle, ptr_flags);
-}
-
-static void free_mem_share_handle_ffa(struct tee_tz *ptee,
-		unsigned long handle)
-{
-	free_mem_share_handle_smc(ptee, handle);
-}
-
-static int invoke_tee_ffa(struct tee_tz *ptee, uint32_t fid,
-		unsigned long a1, unsigned long a2, unsigned long a3,
-		unsigned long a4, struct invoke_tee_response *tee_resp)
-{
-	int rc;
-	struct ffa_device *ffa_dev = to_ffa_dev(ptee->tee->dev);
-	const struct ffa_msg_ops *msg_ops;
-
-	struct ffa_send_direct_data data = {
-		.data0 = fid,
-		.data1 = a1,
-		.data2 = a2,
-		.data3 = a3,
-		.data4 = a4,
-	};
-
-	msg_ops = ffa_dev->ops->msg_ops;
-	rc = msg_ops->sync_send_receive(ffa_dev, &data);
-	if (rc) {
-		pr_err("Unexpected error %d\n", rc);
-		return rc;
-	}
-
-	tee_resp->a0 = data.data0;
-	tee_resp->a1 = data.data1;
-	tee_resp->a2 = data.data2;
-	tee_resp->a3 = data.data3;
-	return 0;
-}
-
-static struct ffa_device *tkcore_ffa_dev = NULL;
-
 static int tkcore_ffa_probe(struct ffa_device *ffa_dev)
 {
 	int rc;
 	struct tee *tee;
 
-	rc = tee_tz_new(&ffa_dev->dev, ffa_dev->id, invoke_tee_ffa,
-		build_mem_share_handle_ffa, free_mem_share_handle_ffa,
-		&tee);
+	rc = tee_tz_new(&ffa_dev->dev, ffa_dev->id, &tee);
 	if (rc != 0)
 		return rc;
 
 	ffa_dev_set_drvdata(ffa_dev, tee);
-	tkcore_ffa_dev = ffa_dev;
 
 	pr_info("ffa: initialized driver\n");
 	return 0;
@@ -1600,62 +1448,7 @@ static struct ffa_driver tkcore_ffa_driver = {
 	.id_table = tkcore_ffa_device_id,
 };
 
-static int tkcore_ffa_abi_register(void)
-{
-	if (IS_REACHABLE(CONFIG_ARM_FFA_TRANSPORT))
-		return ffa_register(&tkcore_ffa_driver);
-	else
-		return -EOPNOTSUPP;
-}
-
-static void tkcore_ffa_abi_unregister(void)
-{
-	if (IS_REACHABLE(CONFIG_ARM_FFA_TRANSPORT))
-		ffa_unregister(&tkcore_ffa_driver);
-}
-
-struct ffa_device *get_tee_ffa_dev(void)
-{
-	return tkcore_ffa_dev;
-}
-EXPORT_SYMBOL(get_tee_ffa_dev);
-
-#else
-static int tkcore_ffa_abi_register(void)
-{
-	return -EOPNOTSUPP;
-}
-
-static void tkcore_ffa_abi_unregister(void)
-{
-}
-#endif
-
-static int smc_abi_rc;
-static int ffa_abi_rc;
-
-static __init int tkcore_drv_init(void)
-{
-	pr_info("TrustKernel TEE Driver initialization\n");
-
-	ffa_abi_rc = tkcore_ffa_abi_register();
-	smc_abi_rc = tkcore_smc_abi_register();
-
-	return ffa_abi_rc && smc_abi_rc;
-}
-
-static __exit void tkcore_drv_exit(void)
-{
-	pr_info("TrustKernel TEE Driver Release\n");
-
-	if (ffa_abi_rc)
-		tkcore_ffa_abi_unregister();
-	if (smc_abi_rc)
-		tkcore_smc_abi_unregister();
-}
-
-module_init(tkcore_drv_init);
-module_exit(tkcore_drv_exit);
+module_ffa_driver(tkcore_ffa_driver);
 
 MODULE_AUTHOR("TrustKernel");
 MODULE_DESCRIPTION("TrustKernel TKCore TZ driver");

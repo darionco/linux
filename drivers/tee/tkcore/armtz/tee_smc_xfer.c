@@ -32,7 +32,6 @@
 #include <linux/tee_clkmgr.h>
 #include <linux/tee_tkcore.h>
 
-#include <linux/tee_kernel_lowlevel_api.h>
 #include <arm_common/teesmc.h>
 
 #include "tee_tz_priv.h"
@@ -138,8 +137,8 @@ static void do_smc(struct tee_tz *ptee, struct tee_task_ctl *ctl,
 		backup_call(call, last_call);
 
 		call_start = ktime_to_us(ktime_get());
-		r = ptee->invoke_tee(ptee, call->a0,
-			call->a1, call->a2, call->a3, call->a4, call);
+		r = tkcore_invoke(ptee, call->a0, call->a1, call->a2,
+				  call->a3, call->a4, call);
 		call_end = ktime_to_us(ktime_get());
 
 		if (r != 0) {
