@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config FINGERPRINT_FOCALTECH
+	tristate "FocalTech fingerprint readers behind TrustKernel"
+	depends on OF && PINCTRL && REGULATOR
+	depends on TRUSTKERNEL_TEE_SUPPORT
+	help
+	  Power, reset and interrupt control for FocalTech FT9399 fingerprint
+	  readers, for example in the Unihertz Titan 2 Elite. The images stay
+	  in the TrustKernel TEE, which also does the matching. A program
+	  that talks to the TEE uses /dev/focaltech_fp to run the sensor.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called focaltech_fp.
