@@ -471,6 +471,7 @@ int tkcore_shm_pool_free(struct device *dev, struct shm_pool *pool,
 				pr_warn(
 					 "< %s() WARNING, paddr=0x%p already released\n",
 					 __func__, (void *) paddr);
+				mutex_unlock(&pool->lock);
 				return -EINVAL;
 			} else if (--chunk->counter == 0) {
 

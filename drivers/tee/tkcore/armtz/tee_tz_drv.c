@@ -995,15 +995,20 @@ static int retrieve_tos_revision(struct tee_tz *ptee,
 	return 0;
 }
 
-static void init_tos_version(struct tee_tz *ptee)
+static int init_tos_version(struct tee_tz *ptee)
 {
-	struct tee *tee = ptee->tee;
+	struct tee_version *version = &ptee->tee->version;
+	int ret;
 
-	retrieve_tos_revision(ptee,
-		&tee->version.maj, &tee->version.mid, &tee->version.min);
+	ret = retrieve_tos_revision(ptee, &version->maj, &version->mid,
+				    &version->min);
+	if (ret)
+		return ret;
 
-	pr_info("tkcoreos-rev: %d.%d.%d-gp\n",
-			tee->version.maj, tee->version.mid ,tee->version.min);
+	pr_info("tkcoreos-rev: %u.%u.%u-gp\n",
+		version->maj, version->mid, version->min);
+
+	return 0;
 }
 
 /* configure_shm - Negotiate Shared Memory configuration with teetz. */
@@ -1171,19 +1176,20 @@ static int tz_tee_init(struct tee_tz *ptee, struct tee *tee)
 
 	handle_db_init(&ptee->shm_handle_db);
 
-	init_tos_version(ptee);
+	ret = init_tos_version(ptee);
+	if (ret)
+		goto err;
 
 	ret = init_log(ptee);
-	if (ret != 0) {
-		pr_warn("init log buffer failed: %d\n", ret);
-		/*
-		 * initialization failed of
-		 * log buffer shouldn't affect
-		 * initialization of teedrv
-		 */
-		ret = 0;
+	if (ret) {
+		pr_err("init log buffer failed: %d\n", ret);
+		goto err;
 	}
 
+	return 0;
+
+err:
+	tee_wait_queue_exit(&ptee->wait_queue);
 	return ret;
 }
 
@@ -1197,8 +1203,7 @@ static void tz_tee_deinit(struct tee_tz *ptee)
 	tee_wait_queue_exit(&ptee->wait_queue);
 }
 
-static int tee_tz_new(struct device *dev, struct device_node *np, int dev_id,
-		      struct tee **ptr_tee)
+static int tee_tz_new(struct device *dev, struct device_node *np, int dev_id)
 {
 	int ret = 0;
 
@@ -1223,6 +1228,9 @@ static int tee_tz_new(struct device *dev, struct device_node *np, int dev_id,
 	if (ret)
 		goto bail1;
 
+	/* The files that tee_core_add() creates look for it */
+	dev_set_drvdata(dev, tee);
+
 	ret = tee_core_add(tee);
 	if (ret)
 		goto bail2;
@@ -1231,7 +1239,6 @@ static int tee_tz_new(struct device *dev, struct device_node *np, int dev_id,
 	if (ret)
 		goto bail2;
 
-	*ptr_tee = tee;
 	return 0;
 
 bail2:
@@ -1255,6 +1262,11 @@ static void tkcore_ffa_remove(struct ffa_device *ffa_dev)
 	struct tee *tee = ffa_dev_get_drvdata(ffa_dev);
 
 	tee_tz_free((struct tee_tz *) tee->priv);
+}
+
+static void tkcore_put_module(void *owner)
+{
+	module_put(owner);
 }
 
 static void tkcore_put_node(void *np)
@@ -1301,12 +1313,24 @@ static int tkcore_hold_log_uart(struct device *dev, struct device_node *np)
 static int tkcore_ffa_probe(struct ffa_device *ffa_dev)
 {
 	int rc;
-	struct tee *tee;
 	struct device_node *np;
+	struct module *owner = ffa_dev->ops->owner;
 
 	np = of_find_compatible_node(NULL, NULL, "trustkernel,tkcore");
 	if (!np)
 		return -ENODEV;
+
+	/* Without the module that made it, the device would go away */
+	if (!try_module_get(owner)) {
+		of_node_put(np);
+		return -ENODEV;
+	}
+
+	rc = devm_add_action_or_reset(&ffa_dev->dev, tkcore_put_module, owner);
+	if (rc) {
+		of_node_put(np);
+		return rc;
+	}
 
 	rc = devm_add_action_or_reset(&ffa_dev->dev, tkcore_put_node, np);
 	if (rc)
@@ -1325,11 +1349,9 @@ static int tkcore_ffa_probe(struct ffa_device *ffa_dev)
 	if (rc)
 		return dev_err_probe(&ffa_dev->dev, rc, "no SPI clock\n");
 
-	rc = tee_tz_new(&ffa_dev->dev, np, ffa_dev->id, &tee);
+	rc = tee_tz_new(&ffa_dev->dev, np, ffa_dev->id);
 	if (rc != 0)
 		return rc;
-
-	ffa_dev_set_drvdata(ffa_dev, tee);
 
 	pr_info("ffa: initialized driver\n");
 	return 0;
@@ -1347,6 +1369,10 @@ static struct ffa_driver tkcore_ffa_driver = {
 	.probe = tkcore_ffa_probe,
 	.remove = tkcore_ffa_remove,
 	.id_table = tkcore_ffa_device_id,
+	.driver = {
+		/* The TEE keeps using the memory it has been given */
+		.suppress_bind_attrs = true,
+	},
 };
 
 module_ffa_driver(tkcore_ffa_driver);

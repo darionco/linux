@@ -113,11 +113,16 @@ struct tee *tee_get_tee(const char *devname)
 
 	tee_udev = container_of(dev_get_drvdata(device),
 		struct tee_user_device, misc);
-	if (!tee_udev->config->kernel_callable)
-		return NULL;
+	tee = tee_udev->config->kernel_callable ?
+		dev_get_drvdata(device->parent) : NULL;
+	put_device(device);
 
-	tee = dev_get_drvdata(device->parent);
-	WARN_ON(!tee);
+	/*
+	 * The device nodes appear before the TEE is ready for calls. Pairs
+	 * with the release in __tee_get().
+	 */
+	if (!tee || smp_load_acquire(&tee->state) != TEE_ONLINE)
+		return NULL;
 
 	return tee;
 }
@@ -155,6 +160,9 @@ int __tee_get(struct tee *tee)
 			put_device(tee->dev);
 			module_put(tee->ops->owner);
 			atomic_dec(&tee->refcount);
+		} else {
+			/* Clients may use what start() has set up from now on */
+			smp_store_release(&tee->state, TEE_ONLINE);
 		}
 	} else {
 		dev_warn(_DEV(tee), "Unexpected tee->refcount: 0x%x\n", v);
@@ -219,8 +227,9 @@ static struct tee_context *tee_common_open(struct inode *inode, struct miscdevic
 
 	tee_udev = container_of(misc, struct tee_user_device, misc);
 
+	/* Pairs with the release in __tee_get() */
 	tee = dev_get_drvdata(misc->parent);
-	if (WARN_ON(!tee))
+	if (!tee || smp_load_acquire(&tee->state) != TEE_ONLINE)
 		return NULL;
 
 	ctx = tee_context_create(tee);
@@ -665,7 +674,7 @@ static int tee_supp_open(struct inode *inode, struct file *filp)
 
 	ctx = tee_common_open(inode, misc);
 	if (ctx == NULL)
-		return -1;
+		return -ENODEV;
 
 	ret = tee_supp_attach(ctx->tee);
 	if (ret) {
@@ -685,7 +694,7 @@ static int tee_ctx_open(struct inode *inode, struct file *filp)
 
 	ctx = tee_common_open(inode, misc);
 	if (ctx == NULL)
-		return -1;
+		return -ENODEV;
 
 	filp->private_data = ctx;
 	return 0;
@@ -955,7 +964,13 @@ int tee_core_del(struct tee *tee)
 	if (!tee)
 		return 0;
 
-	tee_cleanup_sysfs(tee);
+	WRITE_ONCE(tee->state, TEE_OFFLINE);
+
+	/* tee_core_add() cleans up after itself when it fails */
+	if (!list_empty(&tee->udevs)) {
+		tee_cleanup_sysfs(tee);
+		tee_exit_procfs();
+	}
 
 	list_for_each_entry_safe(tee_udev, tmp, &tee->udevs, le) {
 		misc_deregister(&tee_udev->misc);
