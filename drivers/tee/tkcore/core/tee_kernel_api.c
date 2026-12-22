@@ -24,11 +24,7 @@
 #include "tee_shm.h"
 #include "tee_supp_com.h"
 
-#if IS_ENABLED(CONFIG_TRUSTKERNEL_TEE_LEGACY_CLIENT_DEVICE)
-#define TEE_TZ_DEVICE_NAME	"tkcoredrv"
-#else
 #define TEE_TZ_DEVICE_NAME	"tkcore_client"
-#endif
 
 static void reset_tee_cmd(struct tee_cmd_io *cmd)
 {
