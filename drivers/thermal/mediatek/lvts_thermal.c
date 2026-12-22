@@ -104,6 +104,9 @@
 #define LVTS_COEFF_CONST_MT6878		280000
 #define LVTS_COUNT_R_GOLDEN_MT6878	14437
 #define LVTS_GOLDEN_TEMP_MT6878		60
+/* The calibration count is within a few percent of the golden one */
+#define LVTS_COUNT_R_MIN_MT6878		(LVTS_COUNT_R_GOLDEN_MT6878 * 80 / 100)
+#define LVTS_COUNT_R_MAX_MT6878		(LVTS_COUNT_R_GOLDEN_MT6878 * 120 / 100)
 /* Plausible range of a firmware configured controller reading */
 #define LVTS_FW_TEMP_MIN		(-40000)
 #define LVTS_FW_TEMP_MAX		150000
@@ -174,6 +177,9 @@ struct lvts_data {
 	int temp_offset;
 	int gt_calib_bit_offset;
 	unsigned int def_calibration;
+	/* Accepted calibration counts of a firmware configured controller */
+	unsigned int min_calibration;
+	unsigned int max_calibration;
 	u16 msr_offset;
 	u8 def_golden_temp;
 	/*
@@ -1508,24 +1514,25 @@ static void lvts_ctrl_fw_init(struct device *dev, struct lvts_ctrl *lvts_ctrl,
 		/*
 		 * The hardware normalizes the counts with the value the
 		 * firmware wrote in EDATA, normally the efuse one: convert
-		 * with what the hardware uses.
+		 * with what the hardware uses. Every reading is close to
+		 * right near room temperature whatever the count is, so a
+		 * wrong one would only show as a hot sensor that reads too
+		 * cold. Do not trust a count no real sensor has.
 		 */
 		edata = readl(lvts_edata[i]) & GENMASK(20, 0);
-		if (edata && edata != calib) {
-			if (calib)
-				dev_warn(dev, "sensor %d: firmware calibration %u, efuse %u; using the firmware one\n",
-					 lvts_sensor->dt_id, edata, calib);
-			calib = edata;
-		}
-
-		if (!calib) {
-			dev_warn(dev, "sensor %d: no calibration, skipped\n",
-				 lvts_sensor->dt_id);
+		if (edata < lvts_data->min_calibration ||
+		    edata > lvts_data->max_calibration) {
+			dev_warn(dev, "sensor %d: implausible calibration %u in the controller, skipped\n",
+				 lvts_sensor->dt_id, edata);
 			lvts_ctrl->valid_sensor_mask &= ~BIT(i);
 			continue;
 		}
 
-		lvts_sensor->coeff = lvts_data->ops->lvts_sensor_coeff(calib);
+		if (calib && calib != edata)
+			dev_warn(dev, "sensor %d: firmware calibration %u, efuse %u; using the firmware one\n",
+				 lvts_sensor->dt_id, edata, calib);
+
+		lvts_sensor->coeff = lvts_data->ops->lvts_sensor_coeff(edata);
 		lvts_sensor->temp_offset = golden_temp_offset - lvts_sensor->coeff;
 	}
 }
@@ -2337,6 +2344,8 @@ static const struct lvts_data mt6878_lvts_mcu_data = {
 	.num_lvts_ctrl	= ARRAY_SIZE(mt6878_lvts_mcu_data_ctrl),
 	.gt_calib_bit_offset = 0,
 	.def_calibration = LVTS_COUNT_R_GOLDEN_MT6878,
+	.min_calibration = LVTS_COUNT_R_MIN_MT6878,
+	.max_calibration = LVTS_COUNT_R_MAX_MT6878,
 	.def_golden_temp = LVTS_GOLDEN_TEMP_MT6878,
 	.num_cal_offsets = 2,
 	.fw_configured	= true,
@@ -2348,6 +2357,8 @@ static const struct lvts_data mt6878_lvts_ap_data = {
 	.num_lvts_ctrl	= ARRAY_SIZE(mt6878_lvts_ap_data_ctrl),
 	.gt_calib_bit_offset = 0,
 	.def_calibration = LVTS_COUNT_R_GOLDEN_MT6878,
+	.min_calibration = LVTS_COUNT_R_MIN_MT6878,
+	.max_calibration = LVTS_COUNT_R_MAX_MT6878,
 	.def_golden_temp = LVTS_GOLDEN_TEMP_MT6878,
 	.num_cal_offsets = 2,
 	.fw_configured	= true,
