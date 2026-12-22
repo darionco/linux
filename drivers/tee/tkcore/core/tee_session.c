@@ -758,6 +758,9 @@ static void _release_tee_cmd(struct tee_session *sess, struct tee_cmd *cmd)
 
 	ctx = sess->ctx;
 
+	if (cmd->lost)
+		return;
+
 	tkcore_shm_free(cmd->uuid);
 
 	if (cmd->param.type_original == TEEC_PARAM_TYPES(TEEC_NONE,

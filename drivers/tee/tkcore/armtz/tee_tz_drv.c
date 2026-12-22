@@ -428,7 +428,11 @@ static const struct tee_task_cpu_affinity_operations default_affinity_operations
 	.get_candidate_cpu = default_affinity_get_candidate_cpu,
 };
 
-static void call_tee(struct tee_tz *ptee,
+/*
+ * Returns false when the outcome of the call is unknown. The TEE may then
+ * still use the memory that the call refers to, and @arg.
+ */
+static bool call_tee(struct tee_tz *ptee,
 			const struct tee_task_cpu_affinity *ctx_task_cpu_affinity,
 			uintptr_t parg, struct teesmc_arg *arg, u32 fid)
 {
@@ -450,8 +454,9 @@ static void call_tee(struct tee_tz *ptee,
 	for (;;) {
 		tee_req_resp.a0 = fid;
 
-		run_tee_task(ptee,
-			&tee_req_resp, &aff);
+		/* Nobody else would close the session */
+		run_tee_task(ptee, &tee_req_resp, &aff,
+			     arg->cmd != TEESMC_CMD_CLOSE_SESSION);
 		if (!TEESMC_RETURN_IS_RPC(tee_req_resp.a0))
 			break;
 
@@ -460,25 +465,31 @@ static void call_tee(struct tee_tz *ptee,
 	}
 
 	ret = tee_req_resp.a0;
+	if (ret == TEESMC_RETURN_ERESUME) {
+		pr_err("lost a call to the TEE, its memory stays allocated\n");
+		return false;
+	}
 
 	if (unlikely(ret != TEESMC_RETURN_OK &&
 			ret != TEESMC_RETURN_UNKNOWN_FUNCTION)) {
 		arg->ret = TEEC_ERROR_COMMUNICATION;
 		arg->ret_origin = TEEC_ORIGIN_COMMS;
 	}
+
+	return true;
 }
 
-static void stdcall_tee(struct tee_tz *ptee,
+static bool stdcall_tee(struct tee_tz *ptee,
 			const struct tee_task_cpu_affinity *aff,
 			uintptr_t parg, struct teesmc_arg *arg)
 {
-	call_tee(ptee, aff, parg, arg, TEE_SMC(CALL_WITH_ARG));
+	return call_tee(ptee, aff, parg, arg, TEE_SMC(CALL_WITH_ARG));
 }
 
-static void fastcall_tee(struct tee_tz *ptee, uintptr_t parg,
+static bool fastcall_tee(struct tee_tz *ptee, uintptr_t parg,
 			struct teesmc_arg *arg)
 {
-	call_tee(ptee, NULL, parg, arg, TEE_SMC(FASTCALL_WITH_ARG));
+	return call_tee(ptee, NULL, parg, arg, TEE_SMC(FASTCALL_WITH_ARG));
 }
 
 /*******************************************************************
@@ -681,8 +692,11 @@ static int tz_open(struct tee_session *sess, struct tee_cmd *cmd)
 	params += num_meta;
 	set_params(ptee, params, cmd->param.type, &cmd->param);
 
-	stdcall_tee(ptee, sess->ctx->config ?
-			sess->ctx->config->aff: NULL, parg, arg);
+	if (!stdcall_tee(ptee, sess->ctx->config ?
+			 sess->ctx->config->aff : NULL, parg, arg)) {
+		cmd->lost = true;
+		return -EBUSY;
+	}
 
 	get_params(&cmd->param, params);
 
@@ -742,8 +756,11 @@ static int tz_invoke(struct tee_session *sess, struct tee_cmd *cmd)
 
 	set_params(ptee, params, cmd->param.type, &cmd->param);
 
-	stdcall_tee(ptee, sess->ctx->config ?
-			sess->ctx->config->aff: NULL, parg, arg);
+	if (!stdcall_tee(ptee, sess->ctx->config ?
+			 sess->ctx->config->aff : NULL, parg, arg)) {
+		cmd->lost = true;
+		return -EBUSY;
+	}
 
 	get_params(&cmd->param, params);
 
@@ -785,7 +802,8 @@ static int tz_cancel(struct tee_session *sess, struct tee_cmd *cmd)
 	arg->cmd = TEESMC_CMD_CANCEL;
 	arg->session = sess->sessid;
 
-	fastcall_tee(ptee, parg, arg);
+	if (!fastcall_tee(ptee, parg, arg))
+		return -EBUSY;
 
 	if (arg->ret == TEEC_ERROR_COMMUNICATION)
 		ret = -EBUSY;
@@ -831,8 +849,9 @@ static int tz_close(struct tee_session *sess)
 	arg->cmd = TEESMC_CMD_CLOSE_SESSION;
 	arg->session = sess->sessid;
 
-	stdcall_tee(ptee, sess->ctx->config ?
-		sess->ctx->config->aff : NULL, parg, arg);
+	if (!stdcall_tee(ptee, sess->ctx->config ?
+			 sess->ctx->config->aff : NULL, parg, arg))
+		return -EBUSY;
 
 	if (arg->ret == TEEC_ERROR_COMMUNICATION)
 		ret = -EBUSY;
