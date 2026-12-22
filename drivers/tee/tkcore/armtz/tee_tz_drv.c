@@ -1230,8 +1230,7 @@ static int tz_tee_init(struct tee_tz *ptee, struct tee *tee)
 
 	tee_wait_queue_init(&ptee->wait_queue);
 
-	memset(&ptee->shm_handle_db, 0,
-		sizeof(ptee->shm_handle_db));
+	handle_db_init(&ptee->shm_handle_db);
 
 	init_tos_version(ptee);
 
