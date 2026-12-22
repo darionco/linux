@@ -19,6 +19,7 @@
 #include <asm/page.h>
 
 #include "tee_core_priv.h"
+#include "tee_sysfs.h"
 
 static ssize_t dump_show(struct device *device,
 			 struct device_attribute *attr, char *buf)

@@ -172,7 +172,7 @@ int __tee_get(struct tee *tee)
 }
 EXPORT_SYMBOL(__tee_get);
 
-/**
+/*
  * tee_get - increases refcount of the tee
  * @tee:	[in]	tee to increase refcount of
  *
@@ -199,7 +199,7 @@ int tee_get(struct tee *tee)
 	return 0;
 }
 
-/**
+/*
  * tee_put - decreases refcount of the tee
  * @tee:	[in]	tee to reduce refcount of
  *

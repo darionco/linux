@@ -139,7 +139,7 @@ struct tee_task_cpu_affinity {
 	void *priv;
 };
 
-/**
+/*
  * struct tee_context - internal structure to store a TEE context.
  *
  * @tee: tee attached to the tee_context
@@ -163,7 +163,7 @@ struct tee_context {
 	const struct tee_device_config *config;
 };
 
-/**
+/*
  * struct tee_session - internal structure to store a TEE session.
  *
  * @entry: list of tee_context
@@ -184,7 +184,7 @@ struct tee_shm_static {
 	struct dma_buf *dma_buf;
 };
 
-/**
+/*
  * struct tee_shm - internal structure to store a shm object.
  *
  * @ctx: tee_context attached to the buffer.
