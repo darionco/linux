@@ -185,8 +185,9 @@
 		reg = <0x0 0xb8000000 0x0 0x2300000>;
 		no-map;
 	};
-	reserved@bf500000 {
-		reg = <0x0 0xbf500000 0x0 0x100000>;
+	/* Shared with the TrustKernel TEE; Android uses the same address */
+	tkcore_shm: tkcore@be600000 {
+		reg = <0x0 0xbe600000 0x0 0x1000000>;
 		no-map;
 	};
 	mblock-39-me_vcp_reserved {
