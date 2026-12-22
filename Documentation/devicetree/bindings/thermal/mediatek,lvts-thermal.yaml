@@ -97,7 +97,9 @@ allOf:
           minItems: 2
 
   # On MT6878 the boot firmware sets the controllers up and arms the
-  # hardware thermal reset; Linux only reads the sensors, by polling.
+  # hardware thermal reset; Linux only reads the sensors, by polling. The
+  # controllers hold the calibration the readings are based on, so the
+  # efuse cells are optional.
   - if:
       properties:
         compatible:
@@ -117,12 +119,12 @@ allOf:
         - interrupts
         - clocks
         - resets
+        - nvmem-cells
+        - nvmem-cell-names
 
 required:
   - compatible
   - reg
-  - nvmem-cells
-  - nvmem-cell-names
 
 additionalProperties: false
 
