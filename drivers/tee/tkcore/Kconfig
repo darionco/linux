@@ -48,13 +48,3 @@ config TRUSTKERNEL_TEE_FP_SUPPORT
 	  used by Linux.
 	  Say Y if you would like yo enable this feature.
 	  If unsure, say Y.
-
-config TRUSTKERNEL_TEE_RPMB_SUPPORT
-	tristate "TrustKernel Trusted Execution Environment RPMB Support"
-	depends on TRUSTKERNEL_TEE_SUPPORT
-	default y
-	help
-	  Enable the access of Replay Protected Memory Block
-	  region for Trustkernel TEE.
-	  Say Y if you would like yo enable this feature.
-	  If unsure, say Y.
