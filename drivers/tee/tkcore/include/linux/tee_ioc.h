@@ -62,7 +62,6 @@ struct tee_cmd_io {
 struct tee_shm_io {
 	union {
 		void __user *buffer;
-		void *tee_shm;
 		uint64_t padding_buf;
 	};
 	uint32_t size;
