@@ -144,16 +144,6 @@ struct mtk_mmsys_keep_block {
 };
 
 /**
- * struct mtk_mmsys_reg_range - Registers [@start, @end) of the mmsys config
- * @start: First offset
- * @end: Offset after the last one
- */
-struct mtk_mmsys_reg_range {
-	u16 start;
-	u16 end;
-};
-
-/**
  * struct mtk_mmsys_boot_path - Display path kept from the boot loader
  * @cg_sta: Status offsets of the two clock gate registers
  * @cg_clr: Clear (ungate) offsets of the two clock gate registers
@@ -164,24 +154,14 @@ struct mtk_mmsys_reg_range {
  * @blocks: Blocks whose registers are kept; the first one is mmsys itself
  *          and its registers tell whether the path lost its state
  * @num_blocks: Number of entries in @blocks
- * @cfg_ranges: mmsys config registers read at probe and compared when the
- *              path registers do not take writes after a power down (only
- *              registers the MediaTek driver itself dumps)
- * @num_cfg_ranges: Number of entries in @cfg_ranges
  * @gce_base: Physical address of the display GCE, for the DISP_VA
- *            handshake experiment (0: none)
+ *            handshake (0: none)
  * @mminfra_cfg_base: Physical address of the MM_INFRA config (GCE clocks)
  * @disp_va_start: GCE token the secure firmware waits for
  * @disp_va_end: GCE token it sets when done
- * @gce_tokens: GCE software tokens the MediaTek GCE driver sets to 1 at
- *              every GCE power up ("default-tokens" of its DT node)
- * @num_gce_tokens: Number of entries in @gce_tokens
  * @spm_disp_pwr_con: Physical address of the DISP power control register of
  *                    the SPM, whose power acks the secure firmware checks
  *                    before the DISP_VA program (0: none)
- * @larb_base: Physical addresses of the display SMI larbs, for the
- *             diagnostics of the DISP_VA chain (0: none)
- * @larb_cg_bit: Bit of the larb clock in the first clock gate register
  * @va_cg_bit: Bit in the first clock gate register of the engine the
  *             DISP_VA program writes after its end token, opened for the
  *             program when gated (-1: none)
@@ -197,17 +177,11 @@ struct mtk_mmsys_boot_path {
 	u32 cg_keep[2];
 	const struct mtk_mmsys_keep_block *blocks;
 	u8 num_blocks;
-	const struct mtk_mmsys_reg_range *cfg_ranges;
-	u8 num_cfg_ranges;
 	u32 gce_base;
 	u32 mminfra_cfg_base;
 	u16 disp_va_start;
 	u16 disp_va_end;
-	const u16 *gce_tokens;
-	u8 num_gce_tokens;
 	u32 spm_disp_pwr_con;
-	u32 larb_base[2];
-	s8 larb_cg_bit;
 	s8 va_cg_bit;
 };
 
