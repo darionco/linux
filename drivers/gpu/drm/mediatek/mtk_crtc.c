@@ -34,6 +34,8 @@
 
 /* times the output is turned off and on before the panel is given up */
 #define MTK_CRTC_TE_RESETS	2
+/* tearing effects in a row, about a second, that make a panel good again */
+#define MTK_CRTC_TE_GOOD	100
 
 /*
  * struct mtk_crtc - MediaTek specific crtc structure.
@@ -67,6 +69,7 @@ struct mtk_crtc {
 	/* turns the output off and on again, te_resets times without success */
 	struct work_struct		te_reset_work;
 	unsigned int			te_resets;
+	unsigned int			te_good;
 	struct drm_pending_vblank_event	*event;
 
 	struct drm_plane		*planes;
@@ -831,6 +834,7 @@ static void mtk_crtc_te_timeout(struct timer_list *t)
 	if (mtk_ddp_comp_te_missing(mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1])) {
 		/* first let go what holds the locks the work needs */
 		mtk_crtc_te(mtk_crtc);
+		WRITE_ONCE(mtk_crtc->te_good, 0);
 		if (READ_ONCE(mtk_crtc->te_resets) < MTK_CRTC_TE_RESETS &&
 		    schedule_work(&mtk_crtc->te_reset_work))
 			WRITE_ONCE(mtk_crtc->te_resets, mtk_crtc->te_resets + 1);
@@ -850,7 +854,15 @@ static void mtk_crtc_ddp_irq(void *data)
 		if (!mtk_crtc->enabled)
 			return;
 		/* This callback is the real TE edge, including idle refreshes. */
-		WRITE_ONCE(mtk_crtc->te_resets, 0);
+		if (READ_ONCE(mtk_crtc->te_resets)) {
+			unsigned int good = READ_ONCE(mtk_crtc->te_good) + 1;
+
+			WRITE_ONCE(mtk_crtc->te_good, good);
+			if (good >= MTK_CRTC_TE_GOOD) {
+				WRITE_ONCE(mtk_crtc->te_good, 0);
+				WRITE_ONCE(mtk_crtc->te_resets, 0);
+			}
+		}
 		mtk_crtc_te(mtk_crtc);
 		return;
 	}
