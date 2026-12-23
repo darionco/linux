@@ -680,6 +680,15 @@ static int mt6375_chg_init(struct mt6375_chg *chg)
 	int ret;
 
 	/*
+	 * The boot loader has enabled charging. Hold it until the first
+	 * temperature poll has set all limits.
+	 */
+	chg->policy_retry = true;
+	ret = regmap_clear_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_CHG_EN);
+	if (ret)
+		return ret;
+
+	/*
 	 * The driver changes neither the VBUS overvoltage threshold nor the
 	 * watchdog, which it does not service. Other values than on stock
 	 * mean the chip is not in the state the limits here were chosen for.
@@ -715,11 +724,7 @@ static int mt6375_chg_init(struct mt6375_chg *chg)
 	ret = regmap_set_bits(chg->regmap, MT6375_REG_CHG_EOC, MT6375_TE);
 	if (ret)
 		return ret;
-	ret = mt6375_chg_set_current(chg, MT6375_SDP_UA);
-	if (ret)
-		return ret;
-	/* An earlier boot may have held charging for temperature. */
-	return regmap_set_bits(chg->regmap, MT6375_REG_CHG_TOP1, MT6375_CHG_EN);
+	return mt6375_chg_set_current(chg, MT6375_SDP_UA);
 }
 
 static int mt6375_chg_probe(struct platform_device *pdev)
