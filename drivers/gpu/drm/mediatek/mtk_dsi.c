@@ -1025,6 +1025,16 @@ static bool mtk_dsi_frame_done(struct mtk_dsi *dsi)
 	return pending;
 }
 
+/*
+ * A flag is cleared by writing 0 to it, and writing 1 leaves it alone. So write
+ * 1 to all others instead of what was read before: a flag that the controller
+ * raises between the read and the write would be written as 0 and lost.
+ */
+static void mtk_dsi_irq_ack(struct mtk_dsi *dsi, u32 flags)
+{
+	writel(~flags, dsi->regs + DSI_INTSTA);
+}
+
 static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 {
 	struct mtk_dsi *dsi = dev_id;
@@ -1044,13 +1054,13 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 	 * write_memory_start packet is done) is not a command completion.
 	 */
 	if ((status & frame_flags) && READ_ONCE(dsi->frame_pending)) {
-		mtk_dsi_mask(dsi, DSI_INTSTA, status & frame_flags, 0);
+		mtk_dsi_irq_ack(dsi, status & frame_flags);
 		if (mtk_dsi_frame_done(dsi))
 			wake_up(&dsi->irq_wait_queue);
 		status &= ~frame_flags;
 	} else if (status & FRAME_DONE_INT_FLAG) {
 		/* the second end of frame flag of a frame already done */
-		mtk_dsi_mask(dsi, DSI_INTSTA, FRAME_DONE_INT_FLAG, 0);
+		mtk_dsi_irq_ack(dsi, FRAME_DONE_INT_FLAG);
 		status &= ~FRAME_DONE_INT_FLAG;
 	}
 
@@ -1078,7 +1088,7 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 			dev_warn_ratelimited(dsi->dev, "still busy in the interrupt (INTSTA 0x%08x), giving up\n",
 					     tmp);
 
-		mtk_dsi_mask(dsi, DSI_INTSTA, cmd_status, 0);
+		mtk_dsi_irq_ack(dsi, cmd_status);
 		mtk_dsi_irq_data_set(dsi, cmd_status);
 		wake_up_interruptible(&dsi->irq_wait_queue);
 	}
@@ -1088,7 +1098,7 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 		void *callback_data;
 		unsigned long flags;
 
-		mtk_dsi_mask(dsi, DSI_INTSTA, TE_RDY_INT_FLAG, 0);
+		mtk_dsi_irq_ack(dsi, TE_RDY_INT_FLAG);
 		WRITE_ONCE(dsi->te_last, jiffies);
 		if (READ_ONCE(dsi->te_missing)) {
 			WRITE_ONCE(dsi->te_missing, false);
