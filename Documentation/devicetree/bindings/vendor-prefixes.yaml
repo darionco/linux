@@ -1777,6 +1777,9 @@ patternProperties:
     description: UltraRISC Technology Co., Ltd.
   "^ultratronik,.*":
     description: Ultratronik GmbH
+  "^unihertz,.*":
+    description: Unihertz Co., Ltd.
+
   "^utoo,.*":
     description: Aigo Digital Technology Co., Ltd.
   "^v3,.*":
