@@ -99,6 +99,7 @@ static int aw36404_probe(struct platform_device *pdev)
 
 	aw->cdev.max_brightness = max_step - aw->min_step + 1;
 	aw->cdev.brightness_set_blocking = aw36404_brightness_set;
+	aw->cdev.flags = LED_CORE_SUSPENDRESUME;
 	init_data.fwnode = dev_fwnode(dev);
 	return devm_led_classdev_register_ext(dev, &aw->cdev, &init_data);
 }
