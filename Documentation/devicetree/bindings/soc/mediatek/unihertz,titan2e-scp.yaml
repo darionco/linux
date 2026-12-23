@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/unihertz,titan2e-scp.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: System companion processor of the Unihertz Titan 2 Elite
+
+maintainers:
+  - Dario Segura <darionco.dev@gmail.com>
+
+description: |
+  The SCP of the MT6878 is a small processor that runs the sensors. On the
+  Unihertz Titan 2 Elite the boot loader loads and verifies its firmware and
+  keeps it in reset; the operating system only releases it, once per boot,
+  through the secure monitor.
+
+  The compatible is that of the board, because most of the node describes the
+  firmware of this phone and the memory its boot loader reserved, not the SCP
+  in general. The property names without a vendor prefix are those of the
+  factory device tree.
+
+  The node is disabled in the device tree. Its driver finds it by its path
+  and starts nothing before it is told to.
+
+properties:
+  compatible:
+    const: unihertz,titan2e-scp
+
+  reg:
+    maxItems: 29
+
+  reg-names:
+    items:
+      - const: scp_sram_base
+      - const: scp_cfgreg
+      - const: scp_clkreg
+      - const: scp_cfgreg_core0
+      - const: scp_cfgreg_core1
+      - const: scp_bus_tracker
+      - const: scp_l1creg
+      - const: scp_cfgreg_sec
+      - const: mbox0_base
+      - const: mbox0_set
+      - const: mbox0_clr
+      - const: mbox0_init
+      - const: mbox1_base
+      - const: mbox1_set
+      - const: mbox1_clr
+      - const: mbox1_init
+      - const: mbox2_base
+      - const: mbox2_set
+      - const: mbox2_clr
+      - const: mbox2_init
+      - const: mbox3_base
+      - const: mbox3_set
+      - const: mbox3_clr
+      - const: mbox3_init
+      - const: mbox4_base
+      - const: mbox4_set
+      - const: mbox4_clr
+      - const: mbox4_init
+      - const: scp_cfgreg_ap
+
+  interrupts:
+    items:
+      - description: Watchdog of the SCP
+      - description: Second interrupt line of the SCP
+      - description: Mailbox 0
+      - description: Mailbox 1, which carries the sensor channels
+      - description: Mailbox 2, which carries the clock calibration
+      - description: Mailbox 3
+
+  interrupt-names:
+    items:
+      - const: ipc0
+      - const: ipc1
+      - const: mbox0
+      - const: mbox1
+      - const: mbox2
+      - const: mbox3
+
+  clocks:
+    items:
+      - description: The 26 MHz clock, parent of the SCP clock
+
+  clock-names:
+    items:
+      - const: clk_pll_0
+
+  memory-region:
+    items:
+      - description: Memory the SCP shares with the operating system
+      - description: Memory the firmware runs from
+
+  memory-region-names:
+    items:
+      - const: share
+      - const: firmware
+
+  ulposc-clksys:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Registers with the control of the ULPOSC, the oscillator the SCP is
+      clocked from, and with the meter that measures it.
+
+  ulposc-cali-ver:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: Method to calibrate the ULPOSC.
+    const: v2
+
+  ulposc-cali-target:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Frequency to calibrate the ULPOSC to, in MHz.
+    const: 800
+
+  ulposc-cali-config:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description:
+      Values for the three ULPOSC control registers to start the calibration
+      with.
+    minItems: 3
+    maxItems: 3
+
+  secure-dump:
+    $ref: /schemas/types.yaml#/definitions/string
+    description:
+      Flag of the factory device tree, memory dumps of the SCP go through the
+      secure firmware.
+    const: enable
+
+  scp-skip-coredump:
+    $ref: /schemas/types.yaml#/definitions/string
+    description:
+      Flag the boot loader of this phone sets for its firmware, no part of the
+      shared memory is set aside for a dump.
+    const: enable
+
+  scp-mem-tbl:
+    $ref: /schemas/types.yaml#/definitions/uint32-matrix
+    description:
+      Parts of the shared memory in the order in which they follow each other.
+      The firmware was built with the same table.
+    minItems: 1
+    maxItems: 20
+    items:
+      items:
+        - description: Number of the part
+          maximum: 19
+        - description: Size in bytes
+        - description: Alignment, 0 for none
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+  - clocks
+  - clock-names
+  - memory-region
+  - ulposc-clksys
+  - ulposc-cali-ver
+  - ulposc-cali-target
+  - ulposc-cali-config
+  - secure-dump
+  - scp-skip-coredump
+  - scp-mem-tbl
+
+additionalProperties: false
+...

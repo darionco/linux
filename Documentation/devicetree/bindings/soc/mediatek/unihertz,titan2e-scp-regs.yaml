@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/unihertz,titan2e-scp-regs.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Shared registers used to start the Titan 2 Elite SCP
+
+maintainers:
+  - Dario Segura <darionco.dev@gmail.com>
+
+description: |
+  Two register blocks of the MT6878 that the driver of the node
+  unihertz,titan2e-scp needs besides those of the SCP itself:
+
+  - the VLP clock block, with the clock selection of the SCP, the control of
+    the ULPOSC and a frequency meter;
+  - the infracfg_ao block, with the register that wakes the SCP up. It
+    belongs to the infracfg_ao clock controller, which has a node of its own
+    for the same address.
+
+  Both nodes are disabled, as nothing may bind to them.
+
+properties:
+  compatible:
+    enum:
+      - unihertz,titan2e-scp-infracfg
+      - unihertz,titan2e-scp-vlp
+
+  reg:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    syscon@1c012000 {
+        compatible = "unihertz,titan2e-scp-vlp";
+        reg = <0x1c012000 0x1000>;
+        status = "disabled";
+    };
+...
