@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/mediatek,mt6363-keys.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6363 PMIC keys
+
+maintainers:
+  - Dario Segura <darionco.dev@gmail.com>
+
+description:
+  The MT6363 is a PMIC on the SPMI bus. It debounces up to three keys, reports
+  their state in one register and raises an interrupt when one changes. The
+  node stands for the whole SPMI device, so other functions of the PMIC, for
+  now the ADC, are child nodes of it.
+
+allOf:
+  - $ref: input.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6363-keys
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description:
+      The interrupt of the PMIC. Without it the keys have to be polled and
+      cannot wake the system.
+
+  wakeup-source: true
+
+  adc:
+    $ref: /schemas/iio/adc/mediatek,mt6359-auxadc.yaml#
+
+patternProperties:
+  "^(power|home|home2)$":
+    type: object
+    $ref: input.yaml#
+    description:
+      A key input of the PMIC that is wired to a key. What the key is for is
+      up to the board.
+
+    properties:
+      linux,keycodes:
+        maxItems: 1
+
+    required:
+      - linux,keycodes
+
+    unevaluatedProperties: false
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/input/input.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/spmi/spmi.h>
+
+    spmi {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        pmic@4 {
+            compatible = "mediatek,mt6363-keys";
+            reg = <0x4 SPMI_USID>;
+            interrupts = <0x4 0 IRQ_TYPE_LEVEL_HIGH>;
+            wakeup-source;
+
+            power {
+                linux,keycodes = <KEY_POWER>;
+            };
+
+            home2 {
+                linux,keycodes = <KEY_LEFTSHIFT>;
+            };
+
+            adc {
+                compatible = "mediatek,mt6363-auxadc";
+                #io-channel-cells = <1>;
+            };
+        };
+    };
+...
