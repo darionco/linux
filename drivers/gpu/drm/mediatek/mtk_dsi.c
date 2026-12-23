@@ -361,6 +361,8 @@ struct mtk_dsi {
 	/* when the last tearing effect came, or the output was turned on */
 	unsigned long te_last;
 	bool te_missing;
+	/* under frame_lock: EXT_TE_EN is off for the frame on the link */
+	bool te_masked;
 
 	unsigned long mode_flags;
 	enum mipi_dsi_pixel_format format;
@@ -1004,6 +1006,11 @@ static bool mtk_dsi_frame_done(struct mtk_dsi *dsi)
 
 	spin_lock_irqsave(&dsi->frame_lock, flags);
 	pending = dsi->frame_pending;
+	/* listen again, see mtk_dsi_ddp_trigger() */
+	if (pending && dsi->te_masked) {
+		mtk_dsi_mask(dsi, DSI_TXRX_CTRL, EXT_TE_EN, EXT_TE_EN);
+		dsi->te_masked = false;
+	}
 	dsi->frame_pending = false;
 	if (pending) {
 		if (!READ_ONCE(mtk_drm_cmd_te_sync))
@@ -1649,6 +1656,7 @@ void mtk_dsi_ddp_trigger(struct device *dev)
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 	u32 reg_cmdq_off = dsi->driver_data->reg_cmdq_off;
 	bool te_sync = READ_ONCE(mtk_drm_cmd_te_sync);
+	unsigned long flags;
 
 	if (!dsi->enabled || !mtk_dsi_is_cmd_mode(dsi))
 		return;
@@ -1672,6 +1680,16 @@ void mtk_dsi_ddp_trigger(struct device *dev)
 		spin_lock_irq(&dsi->frame_lock);
 		dsi->frame_pending = true;
 		spin_unlock_irq(&dsi->frame_lock);
+	} else if (READ_ONCE(dsi->te_missing)) {
+		/*
+		 * With EXT_TE_EN set the controller holds back what is started
+		 * until a tearing effect comes. There is none: stop waiting for
+		 * it until this frame has ended.
+		 */
+		spin_lock_irqsave(&dsi->frame_lock, flags);
+		mtk_dsi_mask(dsi, DSI_TXRX_CTRL, EXT_TE_EN, 0);
+		dsi->te_masked = true;
+		spin_unlock_irqrestore(&dsi->frame_lock, flags);
 	}
 
 	mtk_dsi_start(dsi);
@@ -1960,14 +1978,16 @@ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
 
 	/*
 	 * Commands must not wait for a tearing effect edge: a panel in
-	 * sleep mode gives none.
+	 * sleep mode gives none. The end of a frame can turn EXT_TE_EN on
+	 * again, so read it after that.
 	 */
-	txrx_ctrl = readl(dsi->regs + DSI_TXRX_CTRL);
-	if (txrx_ctrl & EXT_TE_EN) {
+	if (mtk_dsi_is_cmd_mode(dsi)) {
 		mtk_dsi_wait_frame_done(dsi);
 		mtk_dsi_wait_for_idle(dsi);
-		writel(txrx_ctrl & ~EXT_TE_EN, dsi->regs + DSI_TXRX_CTRL);
 	}
+	txrx_ctrl = readl(dsi->regs + DSI_TXRX_CTRL);
+	if (txrx_ctrl & EXT_TE_EN)
+		writel(txrx_ctrl & ~EXT_TE_EN, dsi->regs + DSI_TXRX_CTRL);
 
 	ret = mtk_dsi_host_send_cmd(dsi, msg, irq_flag);
 	if (ret)
