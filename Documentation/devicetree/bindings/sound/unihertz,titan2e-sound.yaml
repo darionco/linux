@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/unihertz,titan2e-sound.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Unihertz Titan 2 Elite sound card
+
+maintainers:
+  - Dario Segura <darionco.dev@gmail.com>
+
+description:
+  The sound card of the Unihertz Titan 2 Elite. It connects the audio front
+  end of the MT6878 to the codec in the MT6369 PMIC, to the speaker amplifiers
+  and, for calls over Bluetooth, to the BTCVSD block.
+
+allOf:
+  - $ref: sound-card-common.yaml#
+
+properties:
+  compatible:
+    const: unihertz,titan2e-sound
+
+  mediatek,platform:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The MT6878 audio front end (AFE).
+
+  mediatek,audio-codec:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The codec in the MT6369 PMIC.
+
+  mediatek,btcvsd:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The BTCVSD block that carries the audio of Bluetooth SCO links. Without
+      it the card has no Bluetooth call audio.
+
+  spk-en-gpios:
+    maxItems: 1
+    description: Enable line of the speaker amplifiers, if the board has one.
+
+required:
+  - compatible
+  - mediatek,platform
+  - mediatek,audio-codec
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    sound {
+        compatible = "unihertz,titan2e-sound";
+        model = "Titan2Elite";
+        mediatek,platform = <&afe>;
+        mediatek,audio-codec = <&mt6369_codec>;
+        mediatek,btcvsd = <&btcvsd>;
+    };
+...
