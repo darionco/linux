@@ -15,6 +15,7 @@
 #include <linux/of_platform.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/ratelimit.h>
 #include <linux/reset.h>
 #include <linux/units.h>
 
@@ -357,6 +358,9 @@ struct mtk_dsi {
 	bool link_owned;
 	void (*vblank_cb)(void *data);
 	void *vblank_cb_data;
+	/* when the last tearing effect came, or the output was turned on */
+	unsigned long te_last;
+	bool te_missing;
 
 	unsigned long mode_flags;
 	enum mipi_dsi_pixel_format format;
@@ -1078,6 +1082,11 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 		unsigned long flags;
 
 		mtk_dsi_mask(dsi, DSI_INTSTA, TE_RDY_INT_FLAG, 0);
+		WRITE_ONCE(dsi->te_last, jiffies);
+		if (READ_ONCE(dsi->te_missing)) {
+			WRITE_ONCE(dsi->te_missing, false);
+			dev_info(dsi->dev, "the panel gives a tearing effect again\n");
+		}
 		spin_lock_irqsave(&dsi->frame_lock, flags);
 		callback = dsi->vblank_cb;
 		callback_data = dsi->vblank_cb_data;
@@ -1300,6 +1309,8 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 
 	mtk_dsi_link_get(dsi);
 	ret = __mtk_dsi_poweron(dsi);
+	dev_dbg(dsi->dev, "power on: %d, users %d, %u bps\n", ret, dsi->refcount,
+		dsi->data_rate);
 	mtk_dsi_link_put(dsi);
 
 	return ret;
@@ -1351,6 +1362,7 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 {
 	mtk_dsi_link_get(dsi);
 	__mtk_dsi_poweroff(dsi);
+	dev_dbg(dsi->dev, "power off: users %d\n", dsi->refcount);
 	mtk_dsi_link_put(dsi);
 }
 
@@ -1375,6 +1387,8 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi)
 		mtk_dsi_start(dsi);
 	}
 
+	dsi->te_last = jiffies;
+	dsi->te_missing = false;
 	dsi->enabled = true;
 	mtk_dsi_link_put(dsi);
 }
@@ -1626,9 +1640,9 @@ bool mtk_dsi_ddp_frame_claim(struct device *dev)
  * Send one frame to a command mode panel: a DCS write_memory_start long
  * packet whose payload is the output of the display pipeline. The mutex
  * of the CRTC must have been enabled before. In cmd_te_sync mode the TE
- * interrupt invokes this and has taken the link with
- * mtk_dsi_ddp_frame_claim(); otherwise this is process context, which waits
- * for the link here.
+ * interrupt, or the timer that stands in for it, invokes this and has taken
+ * the link with mtk_dsi_ddp_frame_claim(); otherwise this is process context,
+ * which waits for the link here.
  */
 void mtk_dsi_ddp_trigger(struct device *dev)
 {
@@ -1664,6 +1678,34 @@ void mtk_dsi_ddp_trigger(struct device *dev)
 
 	if (!te_sync)
 		mtk_dsi_link_put(dsi);
+}
+
+/*
+ * Command mode, any context: whether the output is on but gets no tearing
+ * effect. The registers tell where to look: with INTEN bit 2 and TXRX_CTRL
+ * bit 9 set the controller listens, and it is the panel that gives none, most
+ * likely because it is still asleep.
+ */
+bool mtk_dsi_ddp_te_missing(struct device *dev)
+{
+	static DEFINE_RATELIMIT_STATE(rs, 10 * HZ, 1);
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	if (!READ_ONCE(dsi->enabled) ||
+	    time_before(jiffies, READ_ONCE(dsi->te_last) +
+				 msecs_to_jiffies(MTK_DSI_TE_TIMEOUT_MS)))
+		return false;
+
+	WRITE_ONCE(dsi->te_missing, true);
+	if (__ratelimit(&rs))
+		dev_warn(dev, "no tearing effect from the panel, going on without it (INTEN %08x INTSTA %08x TXRX_CTRL %08x MODE_CTRL %08x LCCON %08x LD0CON %08x)\n",
+			 readl(dsi->regs + DSI_INTEN),
+			 readl(dsi->regs + DSI_INTSTA),
+			 readl(dsi->regs + DSI_TXRX_CTRL),
+			 readl(dsi->regs + DSI_MODE_CTRL),
+			 readl(dsi->regs + DSI_PHY_LCCON),
+			 readl(dsi->regs + DSI_PHY_LD0CON));
+	return true;
 }
 
 static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)

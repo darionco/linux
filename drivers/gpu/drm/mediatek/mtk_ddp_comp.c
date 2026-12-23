@@ -326,6 +326,7 @@ static const struct mtk_ddp_comp_funcs ddp_dsi = {
 	.wait_idle = mtk_dsi_ddp_wait_idle,
 	.frame_claim = mtk_dsi_ddp_frame_claim,
 	.trigger = mtk_dsi_ddp_trigger,
+	.te_missing = mtk_dsi_ddp_te_missing,
 };
 
 static const struct mtk_ddp_comp_funcs ddp_gamma = {
