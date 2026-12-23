@@ -13,6 +13,7 @@
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/ktime.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 
@@ -27,6 +28,9 @@
 
 #define TITAN2E_MAX_BRIGHTNESS	4095
 #define TITAN2E_DEF_BRIGHTNESS	2047
+
+/* from sleep in to the next sleep out, or the panel can miss the latter */
+#define TITAN2E_SLEEP_IN_MS	120
 
 /* Panel refresh select (DCS 0x6c): the TE output follows it. */
 enum titan2e_refresh {
@@ -52,6 +56,7 @@ struct titan2e_panel {
 	struct gpio_desc *reset_gpio;
 	struct drm_dsc_config dsc;
 	enum titan2e_state state;
+	ktime_t sleep_in;	/* when the panel was told to sleep, boot time */
 };
 
 static inline struct titan2e_panel *to_titan2e(struct drm_panel *panel)
@@ -151,6 +156,11 @@ static void titan2e_reset(struct titan2e_panel *ctx)
 static int titan2e_exit_sleep(struct titan2e_panel *ctx)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	s64 asleep = ktime_ms_delta(ktime_get_boottime(), ctx->sleep_in);
+
+	dev_dbg(&ctx->dsi->dev, "waking up after %lld ms\n", asleep);
+	if (asleep < TITAN2E_SLEEP_IN_MS)
+		msleep(TITAN2E_SLEEP_IN_MS - asleep);
 
 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 120);
@@ -207,6 +217,7 @@ static int titan2e_unprepare(struct drm_panel *panel)
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 50);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+	ctx->sleep_in = ktime_get_boottime();
 	mipi_dsi_msleep(&dsi_ctx, 20);
 	if (dsi_ctx.accum_err)
 		dev_err(&ctx->dsi->dev, "failed to put the panel to sleep: %d\n",
