@@ -95,6 +95,7 @@ struct mtk_ddp_comp_funcs {
 	void (*wait_idle)(struct device *dev);
 	bool (*frame_claim)(struct device *dev);
 	void (*trigger)(struct device *dev);
+	bool (*te_missing)(struct device *dev);
 };
 
 struct mtk_ddp_comp {
@@ -191,6 +192,14 @@ static inline void mtk_ddp_comp_trigger(struct mtk_ddp_comp *comp)
 {
 	if (comp->funcs && comp->funcs->trigger)
 		comp->funcs->trigger(comp->dev);
+}
+
+/* the output is on, but the panel gives no tearing effect */
+static inline bool mtk_ddp_comp_te_missing(struct mtk_ddp_comp *comp)
+{
+	if (comp->funcs && comp->funcs->te_missing)
+		return comp->funcs->te_missing(comp->dev);
+	return false;
 }
 
 static inline void mtk_ddp_comp_register_vblank_cb(struct mtk_ddp_comp *comp,

@@ -47,6 +47,9 @@ void mtk_dpi_start(struct device *dev);
 void mtk_dpi_stop(struct device *dev);
 unsigned int mtk_dpi_encoder_index(struct device *dev);
 
+/* a panel in use gives a tearing effect at least every 17 ms (60 Hz) */
+#define MTK_DSI_TE_TIMEOUT_MS	100
+
 void mtk_dsi_ddp_start(struct device *dev);
 void mtk_dsi_ddp_stop(struct device *dev);
 unsigned int mtk_dsi_encoder_index(struct device *dev);
@@ -58,6 +61,7 @@ void mtk_dsi_ddp_unregister_vblank_cb(struct device *dev);
 void mtk_dsi_ddp_wait_idle(struct device *dev);
 bool mtk_dsi_ddp_frame_claim(struct device *dev);
 void mtk_dsi_ddp_trigger(struct device *dev);
+bool mtk_dsi_ddp_te_missing(struct device *dev);
 
 int mtk_gamma_clk_enable(struct device *dev);
 void mtk_gamma_clk_disable(struct device *dev);

@@ -6,12 +6,14 @@
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
 #include <linux/iommu.h>
+#include <linux/jiffies.h>
 #include <linux/mailbox_controller.h>
 #include <linux/of.h>
 #include <linux/pm_runtime.h>
 #include <linux/soc/mediatek/mtk-cmdq.h>
 #include <linux/soc/mediatek/mtk-mmsys.h>
 #include <linux/soc/mediatek/mtk-mutex.h>
+#include <linux/timer.h>
 
 #include <asm/barrier.h>
 
@@ -23,6 +25,7 @@
 
 #include "mtk_crtc.h"
 #include "mtk_ddp_comp.h"
+#include "mtk_disp_drv.h"
 #include "mtk_drm_drv.h"
 #include "mtk_plane.h"
 
@@ -49,6 +52,12 @@ struct mtk_crtc {
 	bool				cmd_frame_armed;
 	/* TE edges at which an armed frame could not start (output busy) */
 	unsigned long			cmd_frames_deferred;
+	/*
+	 * Frames on the tearing effect: runs while a frame is armed or a vblank
+	 * is waited for, and stands in for a tearing effect that stays away.
+	 */
+	struct timer_list		te_timer;
+	bool				te_vblank;
 	struct drm_pending_vblank_event	*event;
 
 	struct drm_plane		*planes;
@@ -139,6 +148,7 @@ static void mtk_crtc_destroy(struct drm_crtc *crtc)
 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	int i;
 
+	timer_shutdown_sync(&mtk_crtc->te_timer);
 	mtk_mutex_put(mtk_crtc->mutex);
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	if (mtk_crtc->cmdq_client.chan) {
@@ -627,6 +637,8 @@ static void mtk_crtc_cmd_mode_frame(struct mtk_crtc *mtk_crtc)
 		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
 		mtk_crtc->cmd_frame_armed = true;
 		spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+		mod_timer(&mtk_crtc->te_timer,
+			  jiffies + msecs_to_jiffies(MTK_DSI_TE_TIMEOUT_MS));
 		return;
 	}
 
@@ -732,47 +744,75 @@ update_config_out:
 	mutex_unlock(&mtk_crtc->hw_lock);
 }
 
+/* Command mode: a tearing effect, or the time to do without one */
+static void mtk_crtc_te(struct mtk_crtc *mtk_crtc)
+{
+	struct mtk_ddp_comp *output = mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1];
+	struct drm_crtc *crtc = &mtk_crtc->base;
+	unsigned long flags;
+
+	drm_crtc_handle_vblank(crtc);
+
+	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+	if (mtk_crtc->config_updating || !mtk_crtc->cmd_frame_armed)
+		goto out;
+	/*
+	 * The update waited for the previous frame, but a DCS command may be
+	 * on the link or about to be: the frame then stays armed for the next
+	 * TE, and its flip is not reported as done. The mutex is enabled only
+	 * for a frame that starts (its SOF pushes a frame into the pipeline),
+	 * so the link has to be taken before it.
+	 */
+	if (!mtk_ddp_comp_frame_claim(output)) {
+		mtk_crtc->cmd_frames_deferred++;
+		drm_dbg_vbl(crtc->dev, "TE: output busy, frame deferred (%lu)\n",
+			    mtk_crtc->cmd_frames_deferred);
+		goto out;
+	}
+	mtk_crtc->cmd_frame_armed = false;
+	mtk_mutex_enable(mtk_crtc->mutex);
+	mtk_ddp_comp_trigger(output);
+	if (mtk_crtc->pending_needs_vblank) {
+		mtk_crtc_finish_page_flip(mtk_crtc);
+		mtk_crtc->pending_needs_vblank = false;
+	}
+out:
+	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+}
+
+/*
+ * Without a tearing effect no frame would ever be sent, no page flip would
+ * complete, and every later commit would wait for the one before it. A panel
+ * that did not wake up is enough for that. Go on at the pace of this timer:
+ * the picture may tear or stay dark, but turning the screen off and on works.
+ */
+static void mtk_crtc_te_timeout(struct timer_list *t)
+{
+	struct mtk_crtc *mtk_crtc = timer_container_of(mtk_crtc, t, te_timer);
+
+	if (!READ_ONCE(mtk_crtc->enabled) ||
+	    (!READ_ONCE(mtk_crtc->cmd_frame_armed) &&
+	     !READ_ONCE(mtk_crtc->te_vblank)))
+		return;
+
+	if (mtk_ddp_comp_te_missing(mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1]))
+		mtk_crtc_te(mtk_crtc);
+
+	mod_timer(&mtk_crtc->te_timer,
+		  jiffies + msecs_to_jiffies(MTK_DSI_TE_TIMEOUT_MS));
+}
+
 static void mtk_crtc_ddp_irq(void *data)
 {
 	struct drm_crtc *crtc = data;
 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
-	unsigned long flags;
 
 	if (mtk_crtc->cmd_mode && READ_ONCE(mtk_drm_cmd_te_sync)) {
-		struct mtk_ddp_comp *output;
-
 		if (!mtk_crtc->enabled)
 			return;
 		/* This callback is the real TE edge, including idle refreshes. */
-		drm_crtc_handle_vblank(crtc);
-		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
-		if (!mtk_crtc->config_updating && mtk_crtc->cmd_frame_armed) {
-			output = mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1];
-			/*
-			 * The update waited for the previous frame, but a DCS
-			 * command may be on the link or about to be: the frame
-			 * then stays armed for the next TE, and its flip is not
-			 * reported as done. The mutex is enabled only for a
-			 * frame that starts (its SOF pushes a frame into the
-			 * pipeline), so the link has to be taken before it.
-			 */
-			if (!mtk_ddp_comp_frame_claim(output)) {
-				mtk_crtc->cmd_frames_deferred++;
-				drm_dbg_vbl(crtc->dev, "TE: output busy, frame deferred (%lu)\n",
-					    mtk_crtc->cmd_frames_deferred);
-				goto te_done;
-			}
-			mtk_crtc->cmd_frame_armed = false;
-			mtk_mutex_enable(mtk_crtc->mutex);
-			mtk_ddp_comp_trigger(output);
-			if (mtk_crtc->pending_needs_vblank) {
-				mtk_crtc_finish_page_flip(mtk_crtc);
-				mtk_crtc->pending_needs_vblank = false;
-			}
-		}
-te_done:
-		spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+		mtk_crtc_te(mtk_crtc);
 		return;
 	}
 
@@ -805,8 +845,12 @@ static int mtk_crtc_enable_vblank(struct drm_crtc *crtc)
 	 * a timer at the refresh rate of the mode count the vblanks. The end of
 	 * a frame still completes the page flip.
 	 */
-	if (mtk_crtc->cmd_mode && READ_ONCE(mtk_drm_cmd_te_sync))
+	if (mtk_crtc->cmd_mode && READ_ONCE(mtk_drm_cmd_te_sync)) {
+		WRITE_ONCE(mtk_crtc->te_vblank, true);
+		mod_timer(&mtk_crtc->te_timer,
+			  jiffies + msecs_to_jiffies(MTK_DSI_TE_TIMEOUT_MS));
 		return 0;
+	}
 	if (mtk_crtc->cmd_mode)
 		return drm_crtc_vblank_start_timer(crtc);
 
@@ -820,8 +864,11 @@ static void mtk_crtc_disable_vblank(struct drm_crtc *crtc)
 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[0];
 
-	if (mtk_crtc->cmd_mode && READ_ONCE(mtk_drm_cmd_te_sync))
+	if (mtk_crtc->cmd_mode && READ_ONCE(mtk_drm_cmd_te_sync)) {
+		/* the timer finds nothing to do and stops */
+		WRITE_ONCE(mtk_crtc->te_vblank, false);
 		return;
+	}
 
 	if (mtk_crtc->cmd_mode) {
 		drm_crtc_vblank_cancel_timer(crtc);
@@ -1015,6 +1062,8 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
 
 hw_fini:
 	drm_crtc_vblank_off(crtc);
+	/* no frame is armed and no vblank is waited for: it stays off */
+	timer_delete_sync(&mtk_crtc->te_timer);
 	mtk_crtc_ddp_hw_fini(mtk_crtc);
 	mtk_ddp_comp_power_off(comp);
 
@@ -1235,6 +1284,7 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 
 	mtk_crtc->ddp_comp_nr = path_len;
 	mtk_crtc->mmsys_dev = priv->mmsys_dev;
+	timer_setup(&mtk_crtc->te_timer, mtk_crtc_te_timeout, 0);
 
 	mtk_crtc->mutex = mtk_mutex_get(priv->mutex_dev);
 	if (IS_ERR(mtk_crtc->mutex)) {
