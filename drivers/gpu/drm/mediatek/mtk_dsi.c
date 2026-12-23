@@ -210,6 +210,8 @@
 
 /* longest a command mode frame may take, waiting for the TE edge included */
 #define MTK_DSI_FRAME_TIMEOUT_MS	100
+/* a write to a command mode panel; the longest one takes well below 1 ms */
+#define MTK_DSI_CMD_TIMEOUT_MS		100
 /* about 1 ms of read acknowledges in the interrupt handler */
 #define MTK_DSI_IRQ_RACK_TRIES		1000
 
@@ -1937,15 +1939,29 @@ static void mtk_dsi_cmdq(struct mtk_dsi *dsi, const struct mipi_dsi_msg *msg)
 static ssize_t mtk_dsi_host_send_cmd(struct mtk_dsi *dsi,
 				     const struct mipi_dsi_msg *msg, u8 flag)
 {
-	mtk_dsi_wait_for_idle(dsi);
-	mtk_dsi_irq_data_clear(dsi, flag);
-	mtk_dsi_cmdq(dsi, msg);
-	mtk_dsi_start(dsi);
+	unsigned int timeout = 2000, tries = 1;
 
-	if (!mtk_dsi_wait_for_irq_done(dsi, flag, 2000))
-		return -ETIME;
-	else
-		return 0;
+	/*
+	 * No frame can go out meanwhile, so do not hold up the picture for
+	 * long. A write only sets a register of the panel: repeating it does
+	 * no harm.
+	 */
+	if (mtk_dsi_is_cmd_mode(dsi) && !MTK_DSI_HOST_IS_READ(msg->type)) {
+		timeout = MTK_DSI_CMD_TIMEOUT_MS;
+		tries = 2;
+	}
+
+	do {
+		mtk_dsi_wait_for_idle(dsi);
+		mtk_dsi_irq_data_clear(dsi, flag);
+		mtk_dsi_cmdq(dsi, msg);
+		mtk_dsi_start(dsi);
+
+		if (mtk_dsi_wait_for_irq_done(dsi, flag, timeout))
+			return 0;
+	} while (--tries);
+
+	return -ETIME;
 }
 
 static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
