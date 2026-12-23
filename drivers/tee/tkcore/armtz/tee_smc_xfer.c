@@ -301,6 +301,12 @@ static int post_tee_task(struct tee_tz *ptee,
 			}
 
 			candidate_cpu = aff->ops->get_candidate_cpu(aff->priv);
+			if (candidate_cpu < 0 || candidate_cpu >= nr_cpu_ids ||
+			    !cpu_possible(candidate_cpu)) {
+				pr_warn("no such cpu: %d\n", candidate_cpu);
+				break;
+			}
+
 			r = add_cpu(candidate_cpu);
 			if (r != 0) {
 				pr_warn("cpu_on(%d) failed with ret: %d\n",
