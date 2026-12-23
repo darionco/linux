@@ -94,6 +94,7 @@ void mtk_mmsys_ddp_disconnect(struct device *dev,
 
 void mtk_mmsys_ddp_dpi_fmt_config(struct device *dev, u32 val);
 
+bool mtk_mmsys_has_disp_va(struct device *dev);
 int mtk_mmsys_disp_va_enable(struct device *dev);
 
 void mtk_mmsys_merge_async_config(struct device *dev, int idx, int width,

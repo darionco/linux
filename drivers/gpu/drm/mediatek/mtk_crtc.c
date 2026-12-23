@@ -396,21 +396,20 @@ static void mtk_crtc_layers_off(struct mtk_crtc *mtk_crtc)
  * bypass, and a power cycle of the display domain resets them). The layers
  * are switched off first: none of them may read the boot loader's physical
  * address once the ports translate. In command mode the panel keeps the
- * last frame it got until the first frame of this CRTC. The mmsys returns
- * -EOPNOTSUPP where no such step exists.
+ * last frame it got until the first frame of this CRTC. Displays without
+ * such a step are left alone.
  */
 static int mtk_crtc_translation_enable(struct mtk_crtc *mtk_crtc)
 {
 	struct drm_device *dev = mtk_crtc->base.dev;
 	int ret;
 
-	if (!mtk_crtc->dma_dev || !device_iommu_mapped(mtk_crtc->dma_dev))
+	if (!mtk_crtc->dma_dev || !device_iommu_mapped(mtk_crtc->dma_dev) ||
+	    !mtk_mmsys_has_disp_va(mtk_crtc->mmsys_dev))
 		return 0;
 
 	mtk_crtc_layers_off(mtk_crtc);
 	ret = mtk_mmsys_disp_va_enable(mtk_crtc->mmsys_dev);
-	if (ret == -EOPNOTSUPP)
-		return 0;
 	if (ret)
 		drm_err(dev, "Display translation not enabled (%d), CRTC left off\n",
 			ret);
