@@ -1714,14 +1714,15 @@ void mtk_dsi_ddp_trigger(struct device *dev)
  * Command mode, any context: whether the output is on but gets no tearing
  * effect. The registers tell where to look: with INTEN bit 2 and TXRX_CTRL
  * bit 9 set the controller listens, and it is the panel that gives none, most
- * likely because it is still asleep.
+ * likely because it is still asleep. While someone else uses the link, it may
+ * not listen, and no frame could go out anyway.
  */
 bool mtk_dsi_ddp_te_missing(struct device *dev)
 {
 	static DEFINE_RATELIMIT_STATE(rs, 10 * HZ, 1);
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 
-	if (!READ_ONCE(dsi->enabled) ||
+	if (!READ_ONCE(dsi->enabled) || READ_ONCE(dsi->link_owned) ||
 	    time_before(jiffies, READ_ONCE(dsi->te_last) +
 				 msecs_to_jiffies(MTK_DSI_TE_TIMEOUT_MS)))
 		return false;
@@ -1974,6 +1975,7 @@ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
 	void *src_addr;
 	u8 irq_flag = CMD_DONE_INT_FLAG;
 	u32 dsi_mode, txrx_ctrl = 0;
+	unsigned long te_off = 0;
 	int ret, i;
 
 	/* from here to the end no frame starts between these registers */
@@ -2012,6 +2014,7 @@ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
 		mtk_dsi_wait_for_idle(dsi);
 	}
 	txrx_ctrl = readl(dsi->regs + DSI_TXRX_CTRL);
+	te_off = jiffies;
 	if (txrx_ctrl & EXT_TE_EN)
 		writel(txrx_ctrl & ~EXT_TE_EN, dsi->regs + DSI_TXRX_CTRL);
 
@@ -2053,8 +2056,11 @@ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
 		 recv_cnt, *((u8 *)(msg->tx_buf)));
 
 restore_dsi_mode:
-	if (txrx_ctrl & EXT_TE_EN)
+	if (txrx_ctrl & EXT_TE_EN) {
+		/* the time without listening says nothing about the panel */
+		WRITE_ONCE(dsi->te_last, dsi->te_last + (jiffies - te_off));
 		mtk_dsi_mask(dsi, DSI_TXRX_CTRL, EXT_TE_EN, EXT_TE_EN);
+	}
 
 	if (dsi_mode & MODE) {
 		mtk_dsi_set_mode(dsi);
