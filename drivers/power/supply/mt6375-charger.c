@@ -21,6 +21,7 @@
 #include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/suspend.h>
 #include <linux/string_choices.h>
 #include <linux/workqueue.h>
 
@@ -129,6 +130,7 @@ struct mt6375_chg {
 	struct mutex lock;
 	struct delayed_work attach_work;
 	struct delayed_work temp_work;
+	struct notifier_block pm_nb;
 	enum power_supply_usb_type usb_type;
 	int health;
 	unsigned int bc12_ua;	/* what the BC1.2 port type allows */
@@ -727,6 +729,48 @@ static int mt6375_chg_init(struct mt6375_chg *chg)
 	return mt6375_chg_set_current(chg, MT6375_SDP_UA);
 }
 
+/*
+ * The battery temperature and the source are only watched while the system
+ * runs. Ask the chip, as an interrupt may not have been handled yet.
+ */
+static int mt6375_chg_may_sleep(struct mt6375_chg *chg)
+{
+	unsigned int stat;
+	int ret;
+
+	ret = regmap_read(chg->regmap, MT6375_REG_CHG_STAT0, &stat);
+	if (ret)
+		return ret;
+
+	return stat & MT6375_PWR_RDY ? -EBUSY : 0;
+}
+
+/* Refuse early, before other drivers prepare and the display goes dark. */
+static int mt6375_chg_pm_notify(struct notifier_block *nb, unsigned long action,
+				void *data)
+{
+	struct mt6375_chg *chg = container_of(nb, struct mt6375_chg, pm_nb);
+
+	if (action != PM_SUSPEND_PREPARE && action != PM_HIBERNATION_PREPARE)
+		return NOTIFY_DONE;
+
+	return notifier_from_errno(mt6375_chg_may_sleep(chg));
+}
+
+static void mt6375_chg_unregister_pm(void *data)
+{
+	unregister_pm_notifier(data);
+}
+
+/*
+ * For a source that was plugged in after the notifier. One that comes even
+ * later wakes the system through the pwr-rdy interrupt.
+ */
+static int mt6375_chg_suspend(struct device *dev)
+{
+	return mt6375_chg_may_sleep(dev_get_drvdata(dev));
+}
+
 static int mt6375_chg_probe(struct platform_device *pdev)
 {
 	struct power_supply_config cfg = {};
@@ -802,26 +846,16 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	mod_delayed_work(system_dfl_wq, &chg->attach_work, 0);
-	return 0;
-}
-
-/*
- * The battery temperature and the source are only watched while the system
- * runs. Ask the chip, as an interrupt may not have been handled yet. A source
- * that comes later wakes the system through the pwr-rdy interrupt.
- */
-static int mt6375_chg_suspend(struct device *dev)
-{
-	struct mt6375_chg *chg = dev_get_drvdata(dev);
-	unsigned int stat;
-	int ret;
-
-	ret = regmap_read(chg->regmap, MT6375_REG_CHG_STAT0, &stat);
+	chg->pm_nb.notifier_call = mt6375_chg_pm_notify;
+	ret = register_pm_notifier(&chg->pm_nb);
+	if (ret)
+		return ret;
+	ret = devm_add_action_or_reset(dev, mt6375_chg_unregister_pm, &chg->pm_nb);
 	if (ret)
 		return ret;
 
-	return stat & MT6375_PWR_RDY ? -EBUSY : 0;
+	mod_delayed_work(system_dfl_wq, &chg->attach_work, 0);
+	return 0;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(mt6375_chg_pm_ops, mt6375_chg_suspend, NULL);
