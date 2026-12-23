@@ -32,6 +32,14 @@
 /* from sleep in to the next sleep out, or the panel can miss the latter */
 #define TITAN2E_SLEEP_IN_MS	120
 
+/*
+ * The DSI host turns a panel without a tearing effect off and on again after
+ * 100 to 200 ms. On for less than this, that many times in a row: waking the
+ * panel does not help, reset it.
+ */
+#define TITAN2E_SHORT_ON_MS	800
+#define TITAN2E_SHORT_ON_MAX	2
+
 /* Panel refresh select (DCS 0x6c): the TE output follows it. */
 enum titan2e_refresh {
 	TITAN2E_REFRESH_120 = 0x00,
@@ -57,6 +65,8 @@ struct titan2e_panel {
 	struct drm_dsc_config dsc;
 	enum titan2e_state state;
 	ktime_t sleep_in;	/* when the panel was told to sleep, boot time */
+	ktime_t turned_on;
+	unsigned int short_on;
 };
 
 static inline struct titan2e_panel *to_titan2e(struct drm_panel *panel)
@@ -136,6 +146,7 @@ static int titan2e_init(struct titan2e_panel *ctx)
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 50);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, TITAN2E_SLEEP_IN_MS);
 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 120);
 	titan2e_set_refresh(&dsi_ctx);
@@ -184,9 +195,16 @@ static int titan2e_prepare(struct drm_panel *panel)
 		ctx->state = TITAN2E_ON;
 		return 0;
 	case TITAN2E_SLEEP:
+		if (ctx->short_on >= TITAN2E_SHORT_ON_MAX) {
+			dev_warn(&ctx->dsi->dev, "on only briefly %u times, resetting the panel\n",
+				 ctx->short_on);
+			ctx->short_on = 0;
+			break;
+		}
 		ret = titan2e_exit_sleep(ctx);
 		if (!ret) {
 			ctx->state = TITAN2E_ON;
+			ctx->turned_on = ktime_get_boottime();
 			return 0;
 		}
 		dev_err(&ctx->dsi->dev, "failed to wake the panel up: %d\n", ret);
@@ -201,8 +219,9 @@ static int titan2e_prepare(struct drm_panel *panel)
 		dev_err(&ctx->dsi->dev, "failed to initialize the panel: %d\n", ret);
 		return ret;
 	}
-	ret = backlight_update_status(ctx->panel.backlight);
+	/* the brightness follows when the backlight is enabled */
 	ctx->state = TITAN2E_ON;
+	ctx->turned_on = ktime_get_boottime();
 	return 0;
 }
 
@@ -213,6 +232,11 @@ static int titan2e_unprepare(struct drm_panel *panel)
 
 	if (ctx->state != TITAN2E_ON)
 		return 0;
+
+	if (ktime_ms_delta(ktime_get_boottime(), ctx->turned_on) < TITAN2E_SHORT_ON_MS)
+		ctx->short_on++;
+	else
+		ctx->short_on = 0;
 
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 50);
