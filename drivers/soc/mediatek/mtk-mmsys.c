@@ -832,6 +832,20 @@ static void mtk_mmsys_boot_path_check(struct device *dev, struct mtk_mmsys *mmsy
 }
 
 /**
+ * mtk_mmsys_has_disp_va() - Whether the display needs the DISP_VA program
+ * @dev: The mmsys device
+ *
+ * Return: true if mtk_mmsys_disp_va_enable() has something to do.
+ */
+bool mtk_mmsys_has_disp_va(struct device *dev)
+{
+	struct mtk_mmsys *mmsys = dev_get_drvdata(dev);
+
+	return mmsys->kept && mtk_mmsys_va_chain_on(mmsys);
+}
+EXPORT_SYMBOL_GPL(mtk_mmsys_has_disp_va);
+
+/**
  * mtk_mmsys_disp_va_enable() - Run the DISP_VA program for a display behind
  *				the M4U, if it has not run since DISP went on
  * @dev: The mmsys device
@@ -857,7 +871,7 @@ int mtk_mmsys_disp_va_enable(struct device *dev)
 	struct mtk_mmsys *mmsys = dev_get_drvdata(dev);
 	int ret;
 
-	if (!mmsys->kept || !mtk_mmsys_va_chain_on(mmsys))
+	if (!mtk_mmsys_has_disp_va(dev))
 		return -EOPNOTSUPP;
 
 	if (READ_ONCE(mmsys->va_ran) && !mtk_mmsys_boot_path_lost(dev, mmsys))
