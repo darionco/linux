@@ -14,11 +14,14 @@
 #include <linux/soc/mediatek/mtk-mmsys.h>
 #include <linux/soc/mediatek/mtk-mutex.h>
 #include <linux/timer.h>
+#include <linux/workqueue.h>
 
 #include <asm/barrier.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_drv.h>
+#include <drm/drm_modeset_lock.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_vblank.h>
@@ -28,6 +31,9 @@
 #include "mtk_disp_drv.h"
 #include "mtk_drm_drv.h"
 #include "mtk_plane.h"
+
+/* times the output is turned off and on before the panel is given up */
+#define MTK_CRTC_TE_RESETS	2
 
 /*
  * struct mtk_crtc - MediaTek specific crtc structure.
@@ -58,6 +64,9 @@ struct mtk_crtc {
 	 */
 	struct timer_list		te_timer;
 	bool				te_vblank;
+	/* turns the output off and on again, te_resets times without success */
+	struct work_struct		te_reset_work;
+	unsigned int			te_resets;
 	struct drm_pending_vblank_event	*event;
 
 	struct drm_plane		*planes;
@@ -149,6 +158,7 @@ static void mtk_crtc_destroy(struct drm_crtc *crtc)
 	int i;
 
 	timer_shutdown_sync(&mtk_crtc->te_timer);
+	cancel_work_sync(&mtk_crtc->te_reset_work);
 	mtk_mutex_put(mtk_crtc->mutex);
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	if (mtk_crtc->cmdq_client.chan) {
@@ -781,6 +791,30 @@ out:
 }
 
 /*
+ * A panel that missed its wake stays dark and gives no tearing effect until it
+ * is put to sleep and woken again: do that instead of leaving it to the user.
+ */
+static void mtk_crtc_te_reset_work(struct work_struct *work)
+{
+	struct mtk_crtc *mtk_crtc = container_of(work, struct mtk_crtc, te_reset_work);
+	struct mtk_ddp_comp *output = mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1];
+	struct drm_crtc *crtc = &mtk_crtc->base;
+	struct drm_modeset_acquire_ctx ctx;
+	int ret;
+
+	DRM_MODESET_LOCK_ALL_BEGIN(crtc->dev, ctx, 0, ret);
+	/* it may have been turned off, or have recovered, in the meantime */
+	if (crtc->state->active && mtk_ddp_comp_te_missing(output)) {
+		drm_warn(crtc->dev, "turning the silent panel off and on again (%u of %u)\n",
+			 mtk_crtc->te_resets, MTK_CRTC_TE_RESETS);
+		ret = drm_atomic_helper_reset_crtc(crtc, &ctx);
+	}
+	DRM_MODESET_LOCK_ALL_END(crtc->dev, ctx, ret);
+	if (ret)
+		drm_err(crtc->dev, "the panel could not be turned off and on: %d\n", ret);
+}
+
+/*
  * Without a tearing effect no frame would ever be sent, no page flip would
  * complete, and every later commit would wait for the one before it. A panel
  * that did not wake up is enough for that. Go on at the pace of this timer:
@@ -795,8 +829,13 @@ static void mtk_crtc_te_timeout(struct timer_list *t)
 	     !READ_ONCE(mtk_crtc->te_vblank)))
 		return;
 
-	if (mtk_ddp_comp_te_missing(mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1]))
+	if (mtk_ddp_comp_te_missing(mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1])) {
+		/* first let go what holds the locks the work needs */
 		mtk_crtc_te(mtk_crtc);
+		if (READ_ONCE(mtk_crtc->te_resets) < MTK_CRTC_TE_RESETS &&
+		    schedule_work(&mtk_crtc->te_reset_work))
+			WRITE_ONCE(mtk_crtc->te_resets, mtk_crtc->te_resets + 1);
+	}
 
 	mod_timer(&mtk_crtc->te_timer,
 		  jiffies + msecs_to_jiffies(MTK_DSI_TE_TIMEOUT_MS));
@@ -812,6 +851,7 @@ static void mtk_crtc_ddp_irq(void *data)
 		if (!mtk_crtc->enabled)
 			return;
 		/* This callback is the real TE edge, including idle refreshes. */
+		WRITE_ONCE(mtk_crtc->te_resets, 0);
 		mtk_crtc_te(mtk_crtc);
 		return;
 	}
@@ -1285,6 +1325,7 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 	mtk_crtc->ddp_comp_nr = path_len;
 	mtk_crtc->mmsys_dev = priv->mmsys_dev;
 	timer_setup(&mtk_crtc->te_timer, mtk_crtc_te_timeout, 0);
+	INIT_WORK(&mtk_crtc->te_reset_work, mtk_crtc_te_reset_work);
 
 	mtk_crtc->mutex = mtk_mutex_get(priv->mutex_dev);
 	if (IS_ERR(mtk_crtc->mutex)) {
